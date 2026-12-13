@@ -1,0 +1,301 @@
+#!/sbin/sh
+
+OUTFD="$2"
+case "$OUTFD" in
+    ''|*[!0-9]*) OUTFD=3 ;;
+esac
+
+ZIPFILE="$3"
+
+ui_print() {
+    echo "ui_print $*" >&"$OUTFD" 2>/dev/null
+    echo "ui_print" >&"$OUTFD" 2>/dev/null
+    echo "$*"
+}
+
+abort() {
+    ui_print "! $*"
+    ui_print "! Installation aborted."
+    exit 1
+}
+
+[ -n "$ZIPFILE" ] || abort "Package path missing (flash this zip from recovery)."
+[ -f "$ZIPFILE" ] || abort "Package not found: $ZIPFILE"
+
+ui_print " "
+ui_print "======================================"
+ui_print " ChessDroid @VERSION@"
+ui_print " @DEVICE_NAME@ (@DEVICE@)"
+ui_print " Arch: @ARCH@  API: @API@"
+ui_print "======================================"
+ui_print " "
+
+SYSDIR=""
+
+try_mount() {
+    dev="$1"
+    [ -n "$dev" ] || return 1
+    [ -e "$dev" ] || return 1
+    mkdir -p /system 2>/dev/null
+    mount -o rw "$dev" /system 2>/dev/null && return 0
+    mount -o ro "$dev" /system 2>/dev/null && return 0
+    return 1
+}
+
+mount_system() {
+    mount -o rw /system 2>/dev/null
+    mount -o rw,remount /system 2>/dev/null
+    mount -o rw,remount / 2>/dev/null
+
+    if [ ! -d /system/bin ]; then
+        slot="$(getprop ro.boot.slot_suffix)"
+        try_mount "/dev/block/bootdevice/by-name/system$slot" ||
+        try_mount "/dev/block/by-name/system$slot" ||
+        try_mount "/dev/block/mapper/system$slot" ||
+        try_mount "/dev/block/bootdevice/by-name/system" ||
+        try_mount "/dev/block/by-name/system" ||
+        try_mount "/dev/block/mapper/system"
+    fi
+
+    for candidate in /system /system_root/system; do
+        if [ -d "$candidate/bin" ]; then
+            SYSDIR="$candidate"
+            break
+        fi
+    done
+
+    [ -n "$SYSDIR" ] || abort "Unable to mount the system partition."
+    mount -o rw,remount /system_root 2>/dev/null
+}
+
+mount_system
+
+if ! touch "$SYSDIR/.chessdr0id.test" 2>/dev/null; then
+    mount -o rw,remount "$SYSDIR" 2>/dev/null
+    mount -o rw,remount /system_root 2>/dev/null
+    touch "$SYSDIR/.chessdr0id.test" 2>/dev/null || abort "System partition is read-only."
+fi
+rm -f "$SYSDIR/.chessdr0id.test"
+
+detect_device() {
+    for prop in \
+        ro.product.device \
+        ro.build.product \
+        ro.product.vendor.device \
+        ro.product.system.device \
+        ro.boot.device \
+        ro.boot.hardware; do
+        value="$(getprop "$prop" 2>/dev/null)"
+        if [ -n "$value" ]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    done
+    if [ -f "$SYSDIR/build.prop" ]; then
+        value="$(sed -n 's/^ro.product.device=//p' "$SYSDIR/build.prop" | head -n 1)"
+        if [ -n "$value" ]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    fi
+    printf '\n'
+}
+
+DETECTED="$(detect_device)"
+MATCH=0
+for model in @DEVICES@; do
+    [ "$DETECTED" = "$model" ] && MATCH=1
+done
+
+if [ "$MATCH" -ne 1 ]; then
+    ui_print "Detected device: ${DETECTED:-unknown}"
+    abort "This package is for: @DEVICES@"
+fi
+ui_print "- Device check passed: $DETECTED"
+
+command -v unzip >/dev/null 2>&1 || abort "unzip is required in recovery."
+
+TMPD="/tmp/chessdr0id.$$"
+if ! mkdir -p "$TMPD" 2>/dev/null; then
+    TMPD="/data/local/tmp/chessdr0id.$$"
+    mkdir -p "$TMPD" 2>/dev/null || abort "No writable temporary directory."
+fi
+trap 'rm -rf "$TMPD"' EXIT
+
+ui_print "- Extracting files..."
+unzip -o "$ZIPFILE" 'system/*' -d "$TMPD" >/dev/null 2>&1 || abort "Failed to extract package."
+[ -d "$TMPD/system" ] || abort "Package payload is missing."
+
+FDROID_INSTALL=0
+FDROID_PAYLOAD="$TMPD/system/app/F-Droid/F-Droid.apk"
+if [ -f "$FDROID_PAYLOAD" ]; then
+    if [ -f "$SYSDIR/chessdr0id/fdroid.installed" ]; then
+        FDROID_INSTALL=1
+        ui_print "- Updating F-Droid"
+    else
+        for existing in \
+            "$SYSDIR/app/F-Droid/F-Droid.apk" \
+            "$SYSDIR/priv-app/F-Droid/F-Droid.apk" \
+            "$SYSDIR/app/org.fdroid.fdroid/org.fdroid.fdroid.apk" \
+            "$SYSDIR/priv-app/org.fdroid.fdroid/org.fdroid.fdroid.apk"; do
+            if [ -f "$existing" ]; then
+                ui_print "- F-Droid already present; keeping it"
+                rm -rf "$TMPD/system/app/F-Droid"
+                break
+            fi
+        done
+        [ -f "$FDROID_PAYLOAD" ] && FDROID_INSTALL=1
+    fi
+fi
+
+PRIV_INSTALL=0
+PRIV_XML_ONLY=0
+PRIV_APK_PAYLOAD="$TMPD/system/priv-app/F-DroidPrivilegedExtension/F-DroidPrivilegedExtension.apk"
+PRIV_XML_PAYLOAD="$TMPD/system/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
+if [ -f "$PRIV_APK_PAYLOAD" ] && [ -f "$PRIV_XML_PAYLOAD" ]; then
+    if [ -f "$SYSDIR/chessdr0id/fdroid.privileged.installed" ]; then
+        PRIV_INSTALL=1
+        ui_print "- Updating F-Droid Privileged Extension"
+    else
+        PRIV_APK_EXISTING=0
+        for existing in \
+            "$SYSDIR/priv-app/F-DroidPrivilegedExtension/F-DroidPrivilegedExtension.apk" \
+            "$SYSDIR/priv-app/FDroidPrivilegedExtension/F-DroidPrivilegedExtension.apk" \
+            "$SYSDIR/priv-app/org.fdroid.fdroid.privileged/org.fdroid.fdroid.privileged.apk"; do
+            [ -f "$existing" ] && PRIV_APK_EXISTING=1
+        done
+        if [ "$PRIV_APK_EXISTING" -eq 1 ]; then
+            if [ -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" ]; then
+                ui_print "- F-Droid Privileged Extension already present; keeping it"
+                rm -rf "$TMPD/system/priv-app/F-DroidPrivilegedExtension"
+                rm -f "$PRIV_XML_PAYLOAD"
+            else
+                PRIV_XML_ONLY=1
+                ui_print "- Adding missing privileged permissions XML"
+                rm -rf "$TMPD/system/priv-app/F-DroidPrivilegedExtension"
+            fi
+        else
+            PRIV_INSTALL=1
+        fi
+    fi
+fi
+
+MF_INSTALL=0
+MF_PAYLOAD="$TMPD/system/app/MaterialFiles/MaterialFiles.apk"
+if [ -f "$MF_PAYLOAD" ]; then
+    if [ -f "$SYSDIR/chessdr0id/materialfiles.installed" ]; then
+        MF_INSTALL=1
+        ui_print "- Updating Material Files"
+    else
+        MF_EXISTING=0
+        for existing in \
+            "$SYSDIR/app/MaterialFiles/MaterialFiles.apk" \
+            "$SYSDIR/app/MaterialFiles/me.zhanghai.android.files.apk" \
+            "$SYSDIR/app/me.zhanghai.android.files/me.zhanghai.android.files.apk"; do
+            [ -f "$existing" ] && MF_EXISTING=1
+        done
+        if [ "$MF_EXISTING" -eq 1 ]; then
+            ui_print "- Material Files already present; keeping it"
+            rm -rf "$TMPD/system/app/MaterialFiles"
+        else
+            MF_INSTALL=1
+        fi
+    fi
+fi
+
+if [ -f "$TMPD/system/media/bootanimation.zip" ]; then
+    if [ -f "$SYSDIR/media/bootanimation.zip" ] && [ ! -f "$SYSDIR/media/bootanimation.zip.chessbak" ]; then
+        cp -f "$SYSDIR/media/bootanimation.zip" "$SYSDIR/media/bootanimation.zip.chessbak" &&
+            ui_print "- Stock bootanimation backed up"
+    fi
+    mkdir -p "$SYSDIR/chessdr0id"
+    : > "$SYSDIR/chessdr0id/bootanimation.installed"
+fi
+
+mkdir -p "$SYSDIR/bin" "$SYSDIR/chessdr0id" "$SYSDIR/media"
+cp -Rf "$TMPD/system/." "$SYSDIR/" || abort "Failed to install files."
+
+chmod 0755 "$SYSDIR/bin/chessmngr"
+chmod 0644 "$SYSDIR/chessdr0id/info.env"
+if [ -f "$SYSDIR/media/bootanimation.zip" ]; then
+    chmod 0644 "$SYSDIR/media/bootanimation.zip"
+fi
+
+if [ "$FDROID_INSTALL" -eq 1 ]; then
+    mkdir -p "$SYSDIR/app/F-Droid" "$SYSDIR/chessdr0id"
+    chmod 0755 "$SYSDIR/app" "$SYSDIR/app/F-Droid"
+    chmod 0644 "$SYSDIR/app/F-Droid/F-Droid.apk"
+    : > "$SYSDIR/chessdr0id/fdroid.installed"
+    ui_print "- F-Droid installed"
+fi
+
+if [ "$PRIV_INSTALL" -eq 1 ]; then
+    mkdir -p \
+        "$SYSDIR/priv-app/F-DroidPrivilegedExtension" \
+        "$SYSDIR/etc/permissions" \
+        "$SYSDIR/chessdr0id"
+    chmod 0755 \
+        "$SYSDIR/priv-app" \
+        "$SYSDIR/priv-app/F-DroidPrivilegedExtension" \
+        "$SYSDIR/etc" \
+        "$SYSDIR/etc/permissions"
+    chmod 0644 "$SYSDIR/priv-app/F-DroidPrivilegedExtension/F-DroidPrivilegedExtension.apk"
+    chmod 0644 "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
+    : > "$SYSDIR/chessdr0id/fdroid.privileged.installed"
+    ui_print "- F-Droid Privileged Extension installed"
+elif [ "$PRIV_XML_ONLY" -eq 1 ]; then
+    mkdir -p "$SYSDIR/etc/permissions" "$SYSDIR/chessdr0id"
+    chmod 0755 "$SYSDIR/etc" "$SYSDIR/etc/permissions"
+    chmod 0644 "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
+    : > "$SYSDIR/chessdr0id/fdroid.privxml.installed"
+    ui_print "- Privileged permissions XML installed"
+fi
+
+if [ "$MF_INSTALL" -eq 1 ]; then
+    mkdir -p "$SYSDIR/app/MaterialFiles" "$SYSDIR/chessdr0id"
+    chmod 0755 "$SYSDIR/app" "$SYSDIR/app/MaterialFiles"
+    chmod 0644 "$SYSDIR/app/MaterialFiles/MaterialFiles.apk"
+    : > "$SYSDIR/chessdr0id/materialfiles.installed"
+    ui_print "- Material Files installed"
+fi
+
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon -R "$SYSDIR/bin/chessmngr" "$SYSDIR/chessdr0id" 2>/dev/null
+    [ -f "$SYSDIR/media/bootanimation.zip" ] && restorecon "$SYSDIR/media/bootanimation.zip" 2>/dev/null
+    [ -d "$SYSDIR/app/F-Droid" ] && restorecon -R "$SYSDIR/app/F-Droid" 2>/dev/null
+    [ -d "$SYSDIR/app/MaterialFiles" ] && restorecon -R "$SYSDIR/app/MaterialFiles" 2>/dev/null
+    [ -d "$SYSDIR/priv-app/F-DroidPrivilegedExtension" ] && restorecon -R "$SYSDIR/priv-app/F-DroidPrivilegedExtension" 2>/dev/null
+    [ -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" ] &&
+        restorecon "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" 2>/dev/null
+else
+    chcon u:object_r:system_file:s0 "$SYSDIR/bin/chessmngr" "$SYSDIR/chessdr0id/info.env" 2>/dev/null
+    [ -f "$SYSDIR/media/bootanimation.zip" ] && chcon u:object_r:system_file:s0 "$SYSDIR/media/bootanimation.zip" 2>/dev/null
+    [ -d "$SYSDIR/app/F-Droid" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/app/F-Droid" 2>/dev/null
+    [ -d "$SYSDIR/app/MaterialFiles" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/app/MaterialFiles" 2>/dev/null
+    [ -d "$SYSDIR/priv-app/F-DroidPrivilegedExtension" ] &&
+        chcon -R u:object_r:system_file:s0 "$SYSDIR/priv-app/F-DroidPrivilegedExtension" 2>/dev/null
+    [ -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" ] &&
+        chcon u:object_r:system_file:s0 "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" 2>/dev/null
+fi
+
+if [ -d /data ]; then
+    mkdir -p /data/chessdr0id 2>/dev/null
+    cp -f "$SYSDIR/chessdr0id/info.env" /data/chessdr0id/info.env 2>/dev/null
+    chmod 0644 /data/chessdr0id/info.env 2>/dev/null
+fi
+
+ui_print " "
+ui_print "- Files installed to $SYSDIR"
+ui_print "- chessmngr available in /system/bin"
+if [ "$FDROID_INSTALL" -eq 1 ]; then
+    ui_print "- F-Droid appears in the app drawer after reboot"
+fi
+if [ "$PRIV_INSTALL" -eq 1 ]; then
+    ui_print "- F-Droid Privileged Extension enabled"
+fi
+if [ "$MF_INSTALL" -eq 1 ]; then
+    ui_print "- Material Files appears in the app drawer after reboot"
+fi
+ui_print "- Build: @BUILD_ID@"
+ui_print " "
+ui_print "Done. Reboot to apply."

@@ -1,0 +1,133 @@
+#!/sbin/sh
+
+OUTFD="$2"
+case "$OUTFD" in
+    ''|*[!0-9]*) OUTFD=3 ;;
+esac
+
+ui_print() {
+    echo "ui_print $*" >&"$OUTFD" 2>/dev/null
+    echo "ui_print" >&"$OUTFD" 2>/dev/null
+    echo "$*"
+}
+
+abort() {
+    ui_print "! $*"
+    ui_print "! Uninstall aborted."
+    exit 1
+}
+
+ui_print " "
+ui_print "======================================"
+ui_print " ChessDroid @VERSION@ uninstaller"
+ui_print " @DEVICE_NAME@ (@DEVICE@)"
+ui_print "======================================"
+ui_print " "
+
+SYSDIR=""
+
+try_mount() {
+    dev="$1"
+    [ -n "$dev" ] || return 1
+    [ -e "$dev" ] || return 1
+    mkdir -p /system 2>/dev/null
+    mount -o rw "$dev" /system 2>/dev/null && return 0
+    mount -o ro "$dev" /system 2>/dev/null && return 0
+    return 1
+}
+
+mount -o rw /system 2>/dev/null
+mount -o rw,remount /system 2>/dev/null
+mount -o rw,remount / 2>/dev/null
+
+if [ ! -d /system/bin ]; then
+    slot="$(getprop ro.boot.slot_suffix)"
+    try_mount "/dev/block/bootdevice/by-name/system$slot" ||
+    try_mount "/dev/block/by-name/system$slot" ||
+    try_mount "/dev/block/mapper/system$slot" ||
+    try_mount "/dev/block/bootdevice/by-name/system" ||
+    try_mount "/dev/block/by-name/system" ||
+    try_mount "/dev/block/mapper/system"
+fi
+
+for candidate in /system /system_root/system; do
+    if [ -d "$candidate/bin" ]; then
+        SYSDIR="$candidate"
+        break
+    fi
+done
+
+[ -n "$SYSDIR" ] || abort "Unable to mount the system partition."
+mount -o rw,remount /system_root 2>/dev/null
+
+detect_device() {
+    for prop in \
+        ro.product.device \
+        ro.build.product \
+        ro.product.vendor.device \
+        ro.product.system.device \
+        ro.boot.device \
+        ro.boot.hardware; do
+        value="$(getprop "$prop" 2>/dev/null)"
+        if [ -n "$value" ]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    done
+    if [ -f "$SYSDIR/build.prop" ]; then
+        value="$(sed -n 's/^ro.product.device=//p' "$SYSDIR/build.prop" | head -n 1)"
+        if [ -n "$value" ]; then
+            printf '%s\n' "$value"
+            return 0
+        fi
+    fi
+    printf '\n'
+}
+
+DETECTED="$(detect_device)"
+MATCH=0
+for model in @DEVICES@; do
+    [ "$DETECTED" = "$model" ] && MATCH=1
+done
+
+if [ "$MATCH" -ne 1 ]; then
+    ui_print "Detected device: ${DETECTED:-unknown}"
+    abort "This uninstaller is for: @DEVICES@"
+fi
+
+if [ -f "$SYSDIR/media/bootanimation.zip.chessbak" ]; then
+    rm -f "$SYSDIR/media/bootanimation.zip"
+    mv -f "$SYSDIR/media/bootanimation.zip.chessbak" "$SYSDIR/media/bootanimation.zip"
+    chmod 0644 "$SYSDIR/media/bootanimation.zip"
+    ui_print "- Stock bootanimation restored"
+elif [ -f "$SYSDIR/chessdr0id/bootanimation.installed" ] && [ -f "$SYSDIR/media/bootanimation.zip" ]; then
+    rm -f "$SYSDIR/media/bootanimation.zip"
+    ui_print "- Installed bootanimation removed"
+fi
+
+if [ -f "$SYSDIR/chessdr0id/fdroid.installed" ]; then
+    rm -rf "$SYSDIR/app/F-Droid"
+    ui_print "- F-Droid removed"
+fi
+
+if [ -f "$SYSDIR/chessdr0id/fdroid.privileged.installed" ]; then
+    rm -rf "$SYSDIR/priv-app/F-DroidPrivilegedExtension"
+    rm -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
+    ui_print "- F-Droid Privileged Extension removed"
+elif [ -f "$SYSDIR/chessdr0id/fdroid.privxml.installed" ]; then
+    rm -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
+    ui_print "- Privileged permissions XML removed"
+fi
+
+if [ -f "$SYSDIR/chessdr0id/materialfiles.installed" ]; then
+    rm -rf "$SYSDIR/app/MaterialFiles"
+    ui_print "- Material Files removed"
+fi
+
+rm -f "$SYSDIR/bin/chessmngr"
+rm -rf "$SYSDIR/chessdr0id"
+rm -rf /data/chessdr0id
+
+ui_print "- ChessDroid files removed"
+ui_print " "
+ui_print "Done. Reboot to apply."
