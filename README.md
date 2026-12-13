@@ -39,5 +39,7 @@ to verify the build environment and toolchain:
 - [x] **Motorola Moto G4 Play** — `harpia`
   - Minimum SDK: 24
   - Maximum SDK: 25
+- [x] **Motorola Moto G4 / G4 Plus** — `athene`
+  - Minimum SDK: 23
+  - Maximum SDK: 25
 - [x] **Motorola Moto G84 5G** — `bangkk`
-- [ ] **Motorola Moto G4 / Moto G4 Plus** — `athene`

@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-DEVICES=(harpia bangkk)
+DEVICES=(harpia athene bangkk)
 
 usage() {
     printf 'ChessDroid recovery package builder\n\n'

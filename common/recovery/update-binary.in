@@ -292,11 +292,11 @@ elif [ "$PRIV_XML_ONLY" -eq 1 ]; then
     ui_print "- Privileged permissions XML installed"
 fi
 
-if [ -f "$SYSDIR/chessdr0id/materialfiles.installed" ]; then
+if [ -d "$SYSDIR/app/MaterialFiles" ] || [ -f "$SYSDIR/chessdr0id/materialfiles.installed" ]; then
     rm -rf "$SYSDIR/app/MaterialFiles"
-    rm -f "$SYSDIR/chessdr0id/materialfiles.installed"
     ui_print "- Material Files removed"
 fi
+rm -f "$SYSDIR/chessdr0id/materialfiles.installed"
 
 GOOGLE_SANS_FLAG="$(grep '^CHESSDROID_GOOGLE_SANS=' "$SYSDIR/chessdr0id/info.env" 2>/dev/null | tail -n 1 | cut -d= -f2)"
 FONTS_STAGE="$SYSDIR/chessdr0id/fonts"
