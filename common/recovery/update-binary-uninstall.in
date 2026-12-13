@@ -6,9 +6,10 @@ case "$OUTFD" in
 esac
 
 ui_print() {
-    echo "ui_print $*" >&"$OUTFD" 2>/dev/null
-    echo "ui_print" >&"$OUTFD" 2>/dev/null
-    echo "$*"
+    if [ -n "$OUTFD" ]; then
+        printf 'ui_print %s\nui_print\n' "$*" > "/proc/self/fd/$OUTFD" 2>/dev/null
+    fi
+    printf '%s\n' "$*"
 }
 
 abort() {

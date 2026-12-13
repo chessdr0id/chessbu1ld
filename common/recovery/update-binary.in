@@ -8,9 +8,10 @@ esac
 ZIPFILE="$3"
 
 ui_print() {
-    echo "ui_print $*" >&"$OUTFD" 2>/dev/null
-    echo "ui_print" >&"$OUTFD" 2>/dev/null
-    echo "$*"
+    if [ -n "$OUTFD" ]; then
+        printf 'ui_print %s\nui_print\n' "$*" > "/proc/self/fd/$OUTFD" 2>/dev/null
+    fi
+    printf '%s\n' "$*"
 }
 
 abort() {
@@ -123,7 +124,9 @@ fi
 trap 'rm -rf "$TMPD"' EXIT
 
 ui_print "- Extracting files..."
-unzip -o "$ZIPFILE" 'system/*' -d "$TMPD" >/dev/null 2>&1 || abort "Failed to extract package."
+if ! unzip -o -d "$TMPD" "$ZIPFILE" 'system/*' >/dev/null 2>&1; then
+    unzip -o -d "$TMPD" "$ZIPFILE" >/dev/null 2>&1 || true
+fi
 [ -d "$TMPD/system" ] || abort "Package payload is missing."
 
 FDROID_INSTALL=0
