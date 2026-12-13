@@ -125,6 +125,62 @@ if [ -f "$SYSDIR/chessdr0id/materialfiles.installed" ]; then
     ui_print "- Material Files removed"
 fi
 
+if [ -f "$SYSDIR/chessdr0id/apps.list" ]; then
+    while IFS= read -r appname; do
+        [ -n "$appname" ] || continue
+        rm -rf "$SYSDIR/app/$appname"
+    done < "$SYSDIR/chessdr0id/apps.list"
+    ui_print "- Extra apps removed"
+fi
+
+if [ -f "$SYSDIR/chessdr0id/overlays.list" ]; then
+    while IFS= read -r ovname; do
+        [ -n "$ovname" ] || continue
+        rm -f "$SYSDIR/overlay/$ovname"
+    done < "$SYSDIR/chessdr0id/overlays.list"
+    rmdir "$SYSDIR/overlay" 2>/dev/null
+    ui_print "- Overlays removed"
+fi
+
+if [ -f "$SYSDIR/chessdr0id/fonts.installed" ]; then
+    while IFS= read -r ftarget; do
+        [ -n "$ftarget" ] || continue
+        if [ -f "$SYSDIR/fonts/$ftarget.chessbak" ]; then
+            mv -f "$SYSDIR/fonts/$ftarget.chessbak" "$SYSDIR/fonts/$ftarget"
+            chmod 0644 "$SYSDIR/fonts/$ftarget"
+            restorecon "$SYSDIR/fonts/$ftarget" 2>/dev/null
+        fi
+    done < "$SYSDIR/chessdr0id/fonts.installed"
+    ui_print "- Stock fonts restored"
+fi
+
+[ -d /data/system ] || mount -o rw /data 2>/dev/null
+
+if [ -d /data/system/users/0 ] && [ -d /data/chessdr0id/wallpaper-backup ]; then
+    for wf in wallpaper wallpaper_orig wallpaper_info.xml; do
+        if [ -f "/data/chessdr0id/wallpaper-backup/$wf" ]; then
+            cp -f "/data/chessdr0id/wallpaper-backup/$wf" "/data/system/users/0/$wf"
+        else
+            rm -f "/data/system/users/0/$wf"
+        fi
+    done
+    chown 1000:1000 \
+        /data/system/users/0/wallpaper \
+        /data/system/users/0/wallpaper_orig \
+        /data/system/users/0/wallpaper_info.xml 2>/dev/null
+    chmod 0600 \
+        /data/system/users/0/wallpaper \
+        /data/system/users/0/wallpaper_orig \
+        /data/system/users/0/wallpaper_info.xml 2>/dev/null
+    restorecon \
+        /data/system/users/0/wallpaper \
+        /data/system/users/0/wallpaper_orig \
+        /data/system/users/0/wallpaper_info.xml 2>/dev/null
+    rm -rf /data/chessdr0id/wallpaper-backup
+    ui_print "- Stock wallpaper restored"
+fi
+
+rm -f "$SYSDIR/bin/chessdbg"
 rm -f "$SYSDIR/bin/chessmngr"
 rm -rf "$SYSDIR/chessdr0id"
 rm -rf /data/chessdr0id

@@ -7,7 +7,30 @@ esac
 
 ZIPFILE="$3"
 
+case "$ZIPFILE" in
+    /*) ;;
+    '') ;;
+    *) ZIPFILE="$(cd "$(dirname "$ZIPFILE")" 2>/dev/null && pwd)/$(basename "$ZIPFILE")" ;;
+esac
+
+LOGFILE=""
+for candidate in /sdcard/chessdr0id-install.log /data/media/0/chessdr0id-install.log /tmp/chessdr0id-install.log; do
+    if : >> "$candidate" 2>/dev/null; then
+        LOGFILE="$candidate"
+        break
+    fi
+done
+
+if [ -n "$LOGFILE" ]; then
+    : > "$LOGFILE" 2>/dev/null
+fi
+
+log_append() {
+    [ -n "$LOGFILE" ] && printf '%s\n' "$*" >> "$LOGFILE" 2>/dev/null
+}
+
 ui_print() {
+    log_append "$*"
     if [ -n "$OUTFD" ]; then
         printf 'ui_print %s\nui_print\n' "$*" > "/proc/self/fd/$OUTFD" 2>/dev/null
     fi
@@ -22,6 +45,12 @@ abort() {
 
 [ -n "$ZIPFILE" ] || abort "Package path missing (flash this zip from recovery)."
 [ -f "$ZIPFILE" ] || abort "Package not found: $ZIPFILE"
+
+log_append "== ChessDroid installer log =="
+log_append "zip: $ZIPFILE"
+log_append "outfd: $OUTFD"
+log_append "date: $(date 2>/dev/null)"
+log_append "=================="
 
 ui_print " "
 ui_print "======================================"
@@ -124,10 +153,25 @@ fi
 trap 'rm -rf "$TMPD"' EXIT
 
 ui_print "- Extracting files..."
-if ! unzip -o -d "$TMPD" "$ZIPFILE" 'system/*' >/dev/null 2>&1; then
-    unzip -o -d "$TMPD" "$ZIPFILE" >/dev/null 2>&1 || true
+log_append "- unzip available: $(command -v unzip 2>/dev/null)"
+log_append "- temp dir: $TMPD"
+if ! ( cd "$TMPD" && unzip -o "$ZIPFILE" ) >/dev/null 2>"$TMPD/.unzip.err"; then
+    ui_print "- Extract failed, retrying"
+    log_append "- unzip(cd) stderr:"
+    log_append "$(cat "$TMPD/.unzip.err" 2>/dev/null)"
+    if ! unzip -o -d "$TMPD" "$ZIPFILE" >/dev/null 2>"$TMPD/.unzip.err"; then
+        log_append "- unzip(-d) stderr:"
+        log_append "$(cat "$TMPD/.unzip.err" 2>/dev/null)"
+    fi
 fi
-[ -d "$TMPD/system" ] || abort "Package payload is missing."
+if [ ! -d "$TMPD/system" ]; then
+    ui_print "- Extract error: $(head -n 1 "$TMPD/.unzip.err" 2>/dev/null)"
+    log_append "- payload missing; TMPD contents:"
+    log_append "$(ls -la "$TMPD" 2>&1)"
+    log_append "$(unzip -l "$ZIPFILE" 2>&1 | head -n 40)"
+    abort "Package payload is missing."
+fi
+log_append "- extracted $(find "$TMPD/system" -type f 2>/dev/null | wc -l) files"
 
 FDROID_INSTALL=0
 FDROID_PAYLOAD="$TMPD/system/app/F-Droid/F-Droid.apk"
@@ -183,29 +227,6 @@ if [ -f "$PRIV_APK_PAYLOAD" ] && [ -f "$PRIV_XML_PAYLOAD" ]; then
     fi
 fi
 
-MF_INSTALL=0
-MF_PAYLOAD="$TMPD/system/app/MaterialFiles/MaterialFiles.apk"
-if [ -f "$MF_PAYLOAD" ]; then
-    if [ -f "$SYSDIR/chessdr0id/materialfiles.installed" ]; then
-        MF_INSTALL=1
-        ui_print "- Updating Material Files"
-    else
-        MF_EXISTING=0
-        for existing in \
-            "$SYSDIR/app/MaterialFiles/MaterialFiles.apk" \
-            "$SYSDIR/app/MaterialFiles/me.zhanghai.android.files.apk" \
-            "$SYSDIR/app/me.zhanghai.android.files/me.zhanghai.android.files.apk"; do
-            [ -f "$existing" ] && MF_EXISTING=1
-        done
-        if [ "$MF_EXISTING" -eq 1 ]; then
-            ui_print "- Material Files already present; keeping it"
-            rm -rf "$TMPD/system/app/MaterialFiles"
-        else
-            MF_INSTALL=1
-        fi
-    fi
-fi
-
 if [ -f "$TMPD/system/media/bootanimation.zip" ]; then
     if [ -f "$SYSDIR/media/bootanimation.zip" ] && [ ! -f "$SYSDIR/media/bootanimation.zip.chessbak" ]; then
         cp -f "$SYSDIR/media/bootanimation.zip" "$SYSDIR/media/bootanimation.zip.chessbak" &&
@@ -222,6 +243,23 @@ chmod 0755 "$SYSDIR/bin/chessmngr"
 chmod 0644 "$SYSDIR/chessdr0id/info.env"
 if [ -f "$SYSDIR/media/bootanimation.zip" ]; then
     chmod 0644 "$SYSDIR/media/bootanimation.zip"
+fi
+if [ -f "$SYSDIR/bin/chessdbg" ]; then
+    chmod 0755 "$SYSDIR/bin/chessdbg"
+fi
+if [ -f "$SYSDIR/chessdr0id/apps.list" ]; then
+    while IFS= read -r appname; do
+        [ -n "$appname" ] || continue
+        chmod 0755 "$SYSDIR/app" "$SYSDIR/app/$appname" 2>/dev/null
+        chmod 0644 "$SYSDIR/app/$appname/$appname.apk" 2>/dev/null
+    done < "$SYSDIR/chessdr0id/apps.list"
+fi
+if [ -f "$SYSDIR/chessdr0id/overlays.list" ]; then
+    while IFS= read -r ovname; do
+        [ -n "$ovname" ] || continue
+        chmod 0755 "$SYSDIR/overlay" 2>/dev/null
+        chmod 0644 "$SYSDIR/overlay/$ovname" 2>/dev/null
+    done < "$SYSDIR/chessdr0id/overlays.list"
 fi
 
 if [ "$FDROID_INSTALL" -eq 1 ]; then
@@ -254,27 +292,68 @@ elif [ "$PRIV_XML_ONLY" -eq 1 ]; then
     ui_print "- Privileged permissions XML installed"
 fi
 
-if [ "$MF_INSTALL" -eq 1 ]; then
-    mkdir -p "$SYSDIR/app/MaterialFiles" "$SYSDIR/chessdr0id"
-    chmod 0755 "$SYSDIR/app" "$SYSDIR/app/MaterialFiles"
-    chmod 0644 "$SYSDIR/app/MaterialFiles/MaterialFiles.apk"
-    : > "$SYSDIR/chessdr0id/materialfiles.installed"
-    ui_print "- Material Files installed"
+if [ -f "$SYSDIR/chessdr0id/materialfiles.installed" ]; then
+    rm -rf "$SYSDIR/app/MaterialFiles"
+    rm -f "$SYSDIR/chessdr0id/materialfiles.installed"
+    ui_print "- Material Files removed"
+fi
+
+GOOGLE_SANS_FLAG="$(grep '^CHESSDROID_GOOGLE_SANS=' "$SYSDIR/chessdr0id/info.env" 2>/dev/null | tail -n 1 | cut -d= -f2)"
+FONTS_STAGE="$SYSDIR/chessdr0id/fonts"
+FONTS_DIR="$SYSDIR/fonts"
+if [ "$GOOGLE_SANS_FLAG" = "1" ] && [ -d "$FONTS_STAGE" ] && [ -f "$SYSDIR/chessdr0id/fonts.list" ] && [ -d "$FONTS_DIR" ]; then
+    FONTS_APPLIED=0
+    : > "$SYSDIR/chessdr0id/fonts.installed"
+    while IFS=' ' read -r ftarget fsrc; do
+        [ -n "$ftarget" ] || continue
+        [ -n "$fsrc" ] || continue
+        [ -f "$FONTS_STAGE/$fsrc" ] || continue
+        [ -f "$FONTS_DIR/$ftarget" ] || continue
+        if [ ! -f "$FONTS_DIR/$ftarget.chessbak" ]; then
+            cp -f "$FONTS_DIR/$ftarget" "$FONTS_DIR/$ftarget.chessbak"
+            chmod 0644 "$FONTS_DIR/$ftarget.chessbak"
+        fi
+        cp -f "$FONTS_STAGE/$fsrc" "$FONTS_DIR/$ftarget"
+        chmod 0644 "$FONTS_DIR/$ftarget"
+        chown 0:0 "$FONTS_DIR/$ftarget" 2>/dev/null
+        restorecon "$FONTS_DIR/$ftarget" 2>/dev/null
+        printf '%s\n' "$ftarget" >> "$SYSDIR/chessdr0id/fonts.installed"
+        FONTS_APPLIED=$((FONTS_APPLIED + 1))
+    done < "$SYSDIR/chessdr0id/fonts.list"
+    if [ "$FONTS_APPLIED" -gt 0 ]; then
+        ui_print "- Google Sans applied ($FONTS_APPLIED font files)"
+    else
+        rm -f "$SYSDIR/chessdr0id/fonts.installed"
+        ui_print "- Google Sans skipped (no matching stock fonts)"
+    fi
+elif [ -f "$SYSDIR/chessdr0id/fonts.installed" ]; then
+    while IFS= read -r ftarget; do
+        [ -n "$ftarget" ] || continue
+        if [ -f "$FONTS_DIR/$ftarget.chessbak" ]; then
+            mv -f "$FONTS_DIR/$ftarget.chessbak" "$FONTS_DIR/$ftarget"
+            chmod 0644 "$FONTS_DIR/$ftarget"
+            restorecon "$FONTS_DIR/$ftarget" 2>/dev/null
+        fi
+    done < "$SYSDIR/chessdr0id/fonts.installed"
+    rm -f "$SYSDIR/chessdr0id/fonts.installed"
+    ui_print "- Stock fonts restored"
 fi
 
 if command -v restorecon >/dev/null 2>&1; then
     restorecon -R "$SYSDIR/bin/chessmngr" "$SYSDIR/chessdr0id" 2>/dev/null
     [ -f "$SYSDIR/media/bootanimation.zip" ] && restorecon "$SYSDIR/media/bootanimation.zip" 2>/dev/null
-    [ -d "$SYSDIR/app/F-Droid" ] && restorecon -R "$SYSDIR/app/F-Droid" 2>/dev/null
-    [ -d "$SYSDIR/app/MaterialFiles" ] && restorecon -R "$SYSDIR/app/MaterialFiles" 2>/dev/null
+    [ -f "$SYSDIR/bin/chessdbg" ] && restorecon "$SYSDIR/bin/chessdbg" 2>/dev/null
+    [ -d "$SYSDIR/app" ] && restorecon -R "$SYSDIR/app" 2>/dev/null
+    [ -d "$SYSDIR/overlay" ] && restorecon -R "$SYSDIR/overlay" 2>/dev/null
     [ -d "$SYSDIR/priv-app/F-DroidPrivilegedExtension" ] && restorecon -R "$SYSDIR/priv-app/F-DroidPrivilegedExtension" 2>/dev/null
     [ -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" ] &&
         restorecon "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" 2>/dev/null
 else
     chcon u:object_r:system_file:s0 "$SYSDIR/bin/chessmngr" "$SYSDIR/chessdr0id/info.env" 2>/dev/null
     [ -f "$SYSDIR/media/bootanimation.zip" ] && chcon u:object_r:system_file:s0 "$SYSDIR/media/bootanimation.zip" 2>/dev/null
-    [ -d "$SYSDIR/app/F-Droid" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/app/F-Droid" 2>/dev/null
-    [ -d "$SYSDIR/app/MaterialFiles" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/app/MaterialFiles" 2>/dev/null
+    [ -f "$SYSDIR/bin/chessdbg" ] && chcon u:object_r:system_file:s0 "$SYSDIR/bin/chessdbg" 2>/dev/null
+    [ -d "$SYSDIR/app" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/app" 2>/dev/null
+    [ -d "$SYSDIR/overlay" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/overlay" 2>/dev/null
     [ -d "$SYSDIR/priv-app/F-DroidPrivilegedExtension" ] &&
         chcon -R u:object_r:system_file:s0 "$SYSDIR/priv-app/F-DroidPrivilegedExtension" 2>/dev/null
     [ -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" ] &&
@@ -287,18 +366,102 @@ if [ -d /data ]; then
     chmod 0644 /data/chessdr0id/info.env 2>/dev/null
 fi
 
+mount_data() {
+    [ -d /data/system ] && return 0
+    mount -o rw /data 2>/dev/null
+    [ -d /data/system ] && return 0
+    for dev in \
+        /dev/block/bootdevice/by-name/userdata \
+        /dev/block/by-name/userdata \
+        /dev/block/platform/msm_sdcc.1/by-name/userdata \
+        /dev/block/platform/soc.0/7824900.sdhci/by-name/userdata; do
+        [ -e "$dev" ] || continue
+        mount -o rw "$dev" /data 2>/dev/null
+        [ -d /data/system ] && return 0
+    done
+    return 1
+}
+
+read_volkey() {
+    ge=""
+    for p in /sbin/getevent /system/bin/getevent "$SYSDIR/bin/getevent"; do
+        [ -x "$p" ] && { ge="$p"; break; }
+    done
+    [ -n "$ge" ] || ge="$(command -v getevent 2>/dev/null)"
+    [ -n "$ge" ] || return 2
+    while true; do
+        line="$("$ge" -qlc 1 2>/dev/null)"
+        case "$line" in
+            *KEY_VOLUMEUP*DOWN*) return 0 ;;
+            *KEY_VOLUMEDOWN*DOWN*) return 1 ;;
+        esac
+    done
+}
+
+install_wallpaper() {
+    wsrc="$SYSDIR/chessdr0id/wallpaper.jpg"
+    [ -f "$wsrc" ] || { ui_print "! Wallpaper image missing"; return 1; }
+    mount_data || { ui_print "! /data unavailable; wallpaper not changed"; return 1; }
+    wdir="/data/system/users/0"
+    [ -d "$wdir" ] || { ui_print "! User data not found; wallpaper not changed"; return 1; }
+    wbak="/data/chessdr0id/wallpaper-backup"
+    mkdir -p "$wbak" 2>/dev/null
+    for wf in wallpaper wallpaper_orig wallpaper_info.xml; do
+        if [ -f "$wdir/$wf" ] && [ ! -f "$wbak/$wf" ]; then
+            cp -f "$wdir/$wf" "$wbak/$wf" 2>/dev/null
+        fi
+    done
+    if ! cp -f "$wsrc" "$wdir/wallpaper"; then
+        ui_print "! Failed to write wallpaper"
+        return 1
+    fi
+    cp -f "$wsrc" "$wdir/wallpaper_orig" 2>/dev/null
+    cat > "$wdir/wallpaper_info.xml" <<'WEOF'
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<wp id="1" width="720" height="1280" cropLeft="0" cropTop="0" cropRight="720" cropBottom="1280" name="" />
+WEOF
+    rm -f "$wdir/wallpaper_info.xml.tmp"
+    chown 1000:1000 "$wdir/wallpaper" "$wdir/wallpaper_orig" "$wdir/wallpaper_info.xml" 2>/dev/null
+    chmod 0600 "$wdir/wallpaper" "$wdir/wallpaper_orig" "$wdir/wallpaper_info.xml" 2>/dev/null
+    restorecon "$wdir/wallpaper" "$wdir/wallpaper_orig" "$wdir/wallpaper_info.xml" 2>/dev/null
+    chcon u:object_r:wallpaper_file:s0 "$wdir/wallpaper" "$wdir/wallpaper_orig" 2>/dev/null
+    chcon u:object_r:system_data_file:s0 "$wdir/wallpaper_info.xml" 2>/dev/null
+    sync
+    ui_print "- Wallpaper changed (reboot to see it)"
+    return 0
+}
+
+if [ -f "$SYSDIR/chessdr0id/wallpaper.jpg" ]; then
+    ui_print " "
+    ui_print "Change the system wallpaper?"
+    ui_print "  Vol+ = Yes    Vol- = No"
+    read_volkey
+    case "$?" in
+        0)
+            install_wallpaper
+            ;;
+        1)
+            ui_print "- Wallpaper unchanged"
+            ;;
+        *)
+            ui_print "- Volume keys unavailable; wallpaper unchanged"
+            ;;
+    esac
+fi
+
 ui_print " "
 ui_print "- Files installed to $SYSDIR"
 ui_print "- chessmngr available in /system/bin"
+if [ -f "$SYSDIR/bin/chessdbg" ]; then
+    ui_print "- chessdbg available (ADB/Wi-Fi toggle)"
+fi
 if [ "$FDROID_INSTALL" -eq 1 ]; then
     ui_print "- F-Droid appears in the app drawer after reboot"
 fi
 if [ "$PRIV_INSTALL" -eq 1 ]; then
     ui_print "- F-Droid Privileged Extension enabled"
 fi
-if [ "$MF_INSTALL" -eq 1 ]; then
-    ui_print "- Material Files appears in the app drawer after reboot"
-fi
 ui_print "- Build: @BUILD_ID@"
+ui_print "- Log saved to: ${LOGFILE:-none}"
 ui_print " "
 ui_print "Done. Reboot to apply."

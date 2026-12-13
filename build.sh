@@ -22,7 +22,11 @@ usage() {
     printf '      --bootanim-only   Only regenerate the bootanimation\n'
     printf '      --offline         Use the vendored chessmngr.c (no download)\n'
     printf '      --no-fdroid       Do not bundle the F-Droid APK\n'
-    printf '      --no-materialfiles  Do not bundle Material Files\n'
+    printf '      --app <apk>       Bundle an extra APK (repeatable)\n'
+    printf '      --overlay <apk>   Bundle an RRO overlay APK (repeatable)\n'
+    printf '      --no-debug-tools  Do not install chessdbg (ADB/Wi-Fi toggle)\n'
+    printf '      --google-sans     Replace Roboto with Google Sans (default)\n'
+    printf '      --no-google-sans  Keep the stock Roboto fonts\n'
     printf '      --doctor          Check host dependencies\n'
     printf '  -h, --help            Show this help\n'
     printf '\nToolchain:\n'
@@ -145,12 +149,6 @@ doctor() {
         printf '  note    F-Droid Privileged Extension will be downloaded on first build\n'
     fi
 
-    if [ -s "$ROOT/temp/materialfiles/MaterialFiles.apk" ]; then
-        printf '  ok      Material Files (cached)\n'
-    else
-        printf '  note    Material Files will be downloaded on first build\n'
-    fi
-
     return "$failed"
 }
 
@@ -200,9 +198,11 @@ export CHESS_NO_UNINSTALL=0
 export CHESS_BOOTANIM_ONLY=0
 export CHESS_OFFLINE=0
 export CHESS_FDROID=1
-export CHESS_MATERIALFILES=1
+export CHESS_DEBUG_TOOLS=1
+export CHESS_GOOGLE_SANS=1
 
 TARGETS=()
+PASS_ARGS=()
 
 while (($#)); do
     case "$1" in
@@ -237,11 +237,30 @@ while (($#)); do
         --with-fdroid)
             CHESS_FDROID=1
             ;;
-        --no-materialfiles)
-            CHESS_MATERIALFILES=0
+        --app)
+            [ $# -ge 2 ] || {
+                printf '--app requires an APK path\n' >&2
+                exit 2
+            }
+            PASS_ARGS+=("--app" "$2")
+            shift
             ;;
-        --with-materialfiles)
-            CHESS_MATERIALFILES=1
+        --overlay)
+            [ $# -ge 2 ] || {
+                printf '--overlay requires an APK path\n' >&2
+                exit 2
+            }
+            PASS_ARGS+=("--overlay" "$2")
+            shift
+            ;;
+        --no-debug-tools)
+            CHESS_DEBUG_TOOLS=0
+            ;;
+        --google-sans)
+            CHESS_GOOGLE_SANS=1
+            ;;
+        --no-google-sans)
+            CHESS_GOOGLE_SANS=0
             ;;
         --doctor)
             doctor
@@ -276,7 +295,7 @@ done
 
 for target in "${TARGETS[@]}"; do
     printf '\n[chessdr0id] Building %s\n' "$target"
-    bash "$ROOT/$target/chess.sh"
+    bash "$ROOT/$target/chess.sh" "${PASS_ARGS[@]}"
 done
 
 printf '\n[chessdr0id] All requested builds finished\n'

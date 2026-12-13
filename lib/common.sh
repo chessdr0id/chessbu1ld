@@ -8,10 +8,7 @@ CHESS_SOURCE_VENDORED="$CHESS_ROOT/common/src/chessmngr.c"
 CHESS_FDROID_URL="${CHESS_FDROID_URL:-https://f-droid.org/F-Droid.apk}"
 CHESS_FDROID_PRIV_OTA_URL="${CHESS_FDROID_PRIV_OTA_URL:-https://f-droid.org/repo/org.fdroid.fdroid.privileged.ota_2130.zip}"
 CHESS_FDROID="${CHESS_FDROID:-1}"
-CHESS_MATERIALFILES_API_URL="${CHESS_MATERIALFILES_API_URL:-https://f-droid.org/api/v1/packages/me.zhanghai.android.files}"
-CHESS_MATERIALFILES_VERSION_CODE="${CHESS_MATERIALFILES_VERSION_CODE:-40}"
-CHESS_MATERIALFILES_APK_URL="${CHESS_MATERIALFILES_APK_URL:-}"
-CHESS_MATERIALFILES="${CHESS_MATERIALFILES:-1}"
+CHESS_GOOGLE_SANS="${CHESS_GOOGLE_SANS:-1}"
 
 chess_log() {
     printf '[chessdr0id] %s\n' "$*"
@@ -28,6 +25,14 @@ chess_die() {
 
 chess_require() {
     command -v "$1" >/dev/null 2>&1 || chess_die "missing dependency: $1"
+}
+
+chess_pkg_name() {
+    local base
+    base="$(basename "$1")"
+    base="${base%.apk}"
+    base="${base%.APK}"
+    printf '%s' "$base" | tr -c 'A-Za-z0-9._-' '_'
 }
 
 chess_init() {
@@ -62,7 +67,10 @@ chess_parse_flags() {
     CHESS_BOOTANIM_ONLY="${CHESS_BOOTANIM_ONLY:-0}"
     CHESS_OFFLINE="${CHESS_OFFLINE:-0}"
     CHESS_FDROID="${CHESS_FDROID:-1}"
-    CHESS_MATERIALFILES="${CHESS_MATERIALFILES:-1}"
+    CHESS_DEBUG_TOOLS="${CHESS_DEBUG_TOOLS:-1}"
+    CHESS_GOOGLE_SANS="${CHESS_GOOGLE_SANS:-1}"
+    CHESS_EXTRA_APPS=()
+    CHESS_OVERLAYS=()
 
     while (($#)); do
         case "$1" in
@@ -84,11 +92,24 @@ chess_parse_flags() {
             --with-fdroid)
                 CHESS_FDROID=1
                 ;;
-            --no-materialfiles)
-                CHESS_MATERIALFILES=0
+            --app)
+                [ $# -ge 2 ] || chess_die "--app requires an APK path"
+                CHESS_EXTRA_APPS+=("$2")
+                shift
                 ;;
-            --with-materialfiles)
-                CHESS_MATERIALFILES=1
+            --overlay)
+                [ $# -ge 2 ] || chess_die "--overlay requires an APK path"
+                CHESS_OVERLAYS+=("$2")
+                shift
+                ;;
+            --no-debug-tools)
+                CHESS_DEBUG_TOOLS=0
+                ;;
+            --google-sans)
+                CHESS_GOOGLE_SANS=1
+                ;;
+            --no-google-sans)
+                CHESS_GOOGLE_SANS=0
                 ;;
             -h|--help)
                 printf 'Usage: bash %s/chess.sh [options]\n' "$DEVICE"
@@ -98,8 +119,11 @@ chess_parse_flags() {
                 printf '  --offline        Do not fetch chessmngr.c from chessutils\n'
                 printf '  --no-fdroid      Do not bundle the F-Droid APK\n'
                 printf '  --with-fdroid    Bundle F-Droid (default)\n'
-                printf '  --no-materialfiles   Do not bundle Material Files\n'
-                printf '  --with-materialfiles Bundle Material Files (default)\n'
+                printf '  --app <apk>      Bundle an extra APK into /system/app (repeatable)\n'
+                printf '  --overlay <apk>  Bundle an RRO overlay into /system/overlay (repeatable)\n'
+                printf '  --no-debug-tools Do not install chessdbg (ADB/Wi-Fi toggle)\n'
+                printf '  --google-sans    Replace Roboto with Google Sans (default)\n'
+                printf '  --no-google-sans Keep the stock Roboto fonts\n'
                 exit 0
                 ;;
             *)
@@ -354,79 +378,34 @@ chess_prepare_fdroid() {
     rm -f "$ota"
 }
 
-chess_prepare_materialfiles() {
-    local dir="$CHESS_TEMP_DIR/materialfiles"
-    local cache="$dir/MaterialFiles.apk"
-    local dmeta="$dir/latest.json"
-    local vfile="$dir/version.txt"
-    local code="$CHESS_MATERIALFILES_VERSION_CODE"
-    local version=""
-    local parsed=""
-    local parsed_version=""
-    local url=""
-    CHESS_MATERIALFILES_APK=""
-    CHESS_MATERIALFILES_VERSION=""
-
-    if [ "$CHESS_MATERIALFILES" != "1" ]; then
-        chess_log "Material Files disabled"
-        return 0
-    fi
-
-    if ! command -v unzip >/dev/null 2>&1; then
-        chess_warn "unzip not found; skipping Material Files"
-        return 0
-    fi
-
-    mkdir -p "$dir"
-
-    if chess_apk_ok "$cache" 'me.zhanghai.android.files'; then
-        CHESS_MATERIALFILES_APK="$cache"
-        if [ -f "$vfile" ]; then
-            CHESS_MATERIALFILES_VERSION="$(head -n 1 "$vfile")"
+chess_clear_df1_pie() {
+    local file="$1"
+    local hex off pat taglen
+    local spec
+    command -v od >/dev/null 2>&1 || return 0
+    command -v dd >/dev/null 2>&1 || return 0
+    hex="$(od -An -v -tx1 "$file" | tr -d ' \n')"
+    for spec in \
+        'fbffff6f01000008:4' \
+        'fbffff6f000000000100000800000000:8'; do
+        pat="${spec%%:*}"
+        taglen="${spec##*:}"
+        case "$hex" in
+            *"$pat"*) ;;
+            *) continue ;;
+        esac
+        off="$(printf '%s' "$hex" | awk -v p="$pat" '{ i=index($0, p); if (i > 0) printf "%d", (i - 1) / 2; else print -1 }')"
+        case "$off" in
+            ''|-) return 0 ;;
+        esac
+        if [ "$taglen" = 4 ]; then
+            printf '\001\000\000\000' | dd of="$file" bs=1 seek=$((off + 4)) count=4 conv=notrunc 2>/dev/null || return 0
+        else
+            printf '\001\000\000\000\000\000\000\000' | dd of="$file" bs=1 seek=$((off + 8)) count=8 conv=notrunc 2>/dev/null || return 0
         fi
-        chess_log "Using cached Material Files APK"
+        chess_log "Cleared DF_1_PIE linker flag (Android 7 compat)"
         return 0
-    fi
-
-    if [ -n "$CHESS_MATERIALFILES_APK_URL" ]; then
-        url="$CHESS_MATERIALFILES_APK_URL"
-    else
-        if [ "$CHESS_OFFLINE" = "0" ] &&
-            { command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; }; then
-            if chess_download "$CHESS_MATERIALFILES_API_URL" "$dmeta" 2>/dev/null; then
-                parsed="$(grep -o '"suggestedVersionCode":[0-9]*' "$dmeta" | head -n 1 | sed 's/[^0-9]//g')"
-                parsed_version="$(grep -o '"versionName":"[^"]*"' "$dmeta" | head -n 1 | sed 's/.*"versionName":"//; s/"$//')"
-                if [ -n "$parsed" ]; then
-                    code="$parsed"
-                    version="$parsed_version"
-                fi
-            fi
-            rm -f "$dmeta"
-        fi
-        url="https://f-droid.org/repo/me.zhanghai.android.files_${code}.apk"
-    fi
-
-    if [ "$CHESS_OFFLINE" = "1" ]; then
-        chess_warn "Material Files APK not cached; skipping (offline)"
-        return 0
-    fi
-
-    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        chess_warn "curl/wget not found; skipping Material Files"
-        return 0
-    fi
-
-    chess_log "Downloading Material Files..."
-    if chess_download "$url" "$cache.tmp" && chess_apk_ok "$cache.tmp" 'me.zhanghai.android.files'; then
-        mv -f "$cache.tmp" "$cache"
-        CHESS_MATERIALFILES_APK="$cache"
-        CHESS_MATERIALFILES_VERSION="${version:-$code}"
-        printf '%s\n' "$CHESS_MATERIALFILES_VERSION" > "$vfile"
-        chess_log "Downloaded Material Files ${CHESS_MATERIALFILES_VERSION}"
-    else
-        rm -f "$cache.tmp"
-        chess_warn "could not fetch Material Files"
-    fi
+    done
 }
 
 chess_compile() {
@@ -504,6 +483,8 @@ chess_compile() {
                 ;;
         esac
     fi
+
+    chess_clear_df1_pie "$out"
 }
 
 chess_magick() {
@@ -553,6 +534,9 @@ chess_stage() {
         "$dest/system/media"
 
     cp "$CHESS_TEMP_DIR/chessmngr" "$dest/system/bin/chessmngr"
+    cp "$CHESS_ROOT/assets/wallpaper/chessdr0id-wallpaper.jpg" \
+        "$dest/system/chessdr0id/wallpaper.jpg"
+    chmod 0644 "$dest/system/chessdr0id/wallpaper.jpg"
 
     {
         printf 'CHESSDROID_VERSION=%s\n' "$VERSION"
@@ -564,10 +548,13 @@ chess_stage() {
         printf 'CHESSDROID_BUILD_DATE=%s\n' "$CHESS_BUILD_DATE"
         printf 'CHESSDROID_BUILD_ID=%s\n' "$CHESS_BUILD_ID"
         printf 'CHESSDROID_PACKAGE=recovery\n'
+        printf 'CHESSDROID_WALLPAPER=1\n'
         printf 'CHESSDROID_FDROID=%s\n' "$([ -n "${CHESS_FDROID_APK:-}" ] && echo 1 || echo 0)"
         printf 'CHESSDROID_FDROID_PRIVILEGED=%s\n' "$([ -n "${CHESS_FDROID_PRIV_APK:-}" ] && echo 1 || echo 0)"
-        printf 'CHESSDROID_MATERIALFILES=%s\n' "$([ -n "${CHESS_MATERIALFILES_APK:-}" ] && echo 1 || echo 0)"
-        printf 'CHESSDROID_MATERIALFILES_VERSION=%s\n' "${CHESS_MATERIALFILES_VERSION:-}"
+        printf 'CHESSDROID_DEBUG_TOOLS=%s\n' "$CHESS_DEBUG_TOOLS"
+        printf 'CHESSDROID_GOOGLE_SANS=%s\n' "$CHESS_GOOGLE_SANS"
+        printf 'CHESSDROID_EXTRA_APPS=%s\n' "${#CHESS_EXTRA_APPS[@]}"
+        printf 'CHESSDROID_OVERLAYS=%s\n' "${#CHESS_OVERLAYS[@]}"
     } > "$dest/system/chessdr0id/info.env"
 
     if [ "$CHESS_NO_BOOTANIM" = "0" ]; then
@@ -589,9 +576,62 @@ chess_stage() {
             "$dest/system/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
     fi
 
-    if [ -n "${CHESS_MATERIALFILES_APK:-}" ]; then
-        mkdir -p "$dest/system/app/MaterialFiles"
-        cp "$CHESS_MATERIALFILES_APK" "$dest/system/app/MaterialFiles/MaterialFiles.apk"
+    if [ "$CHESS_DEBUG_TOOLS" = "1" ]; then
+        cp "$CHESS_ROOT/common/bin/chessdbg" "$dest/system/bin/chessdbg"
+        chmod 0755 "$dest/system/bin/chessdbg"
+    fi
+
+    if [ "$CHESS_GOOGLE_SANS" = "1" ]; then
+        local srcfont
+        mkdir -p "$dest/system/chessdr0id/fonts"
+        for srcfont in Regular Bold Italic BoldItalic; do
+            [ -f "$CHESS_ROOT/assets/fonts/google-sans/GoogleSans-$srcfont.ttf" ] ||
+                chess_die "missing font asset: GoogleSans-$srcfont.ttf"
+            cp "$CHESS_ROOT/assets/fonts/google-sans/GoogleSans-$srcfont.ttf" \
+                "$dest/system/chessdr0id/fonts/"
+            chmod 0644 "$dest/system/chessdr0id/fonts/GoogleSans-$srcfont.ttf"
+        done
+        cp "$CHESS_ROOT/assets/fonts/google-sans/OFL.txt" \
+            "$dest/system/chessdr0id/fonts/OFL.txt"
+        chmod 0644 "$dest/system/chessdr0id/fonts/OFL.txt"
+        {
+            printf 'Roboto-Regular.ttf GoogleSans-Regular.ttf\n'
+            printf 'Roboto-Bold.ttf GoogleSans-Bold.ttf\n'
+            printf 'Roboto-Italic.ttf GoogleSans-Italic.ttf\n'
+            printf 'Roboto-BoldItalic.ttf GoogleSans-BoldItalic.ttf\n'
+        } > "$dest/system/chessdr0id/fonts.list"
+    fi
+
+    : > "$dest/system/chessdr0id/apps.list"
+    if [ "${#CHESS_EXTRA_APPS[@]}" -gt 0 ]; then
+        local apk name
+        for apk in "${CHESS_EXTRA_APPS[@]}"; do
+            [ -f "$apk" ] || chess_die "extra app not found: $apk"
+            unzip -l "$apk" >/dev/null 2>&1 || chess_die "invalid APK: $apk"
+            name="$(chess_pkg_name "$apk")"
+            [ -n "$name" ] || chess_die "invalid APK name: $apk"
+            mkdir -p "$dest/system/app/$name"
+            cp "$apk" "$dest/system/app/$name/$name.apk"
+            chmod 0755 "$dest/system/app" "$dest/system/app/$name"
+            chmod 0644 "$dest/system/app/$name/$name.apk"
+            printf '%s\n' "$name" >> "$dest/system/chessdr0id/apps.list"
+        done
+    fi
+
+    : > "$dest/system/chessdr0id/overlays.list"
+    if [ "${#CHESS_OVERLAYS[@]}" -gt 0 ]; then
+        local ov name
+        mkdir -p "$dest/system/overlay"
+        for ov in "${CHESS_OVERLAYS[@]}"; do
+            [ -f "$ov" ] || chess_die "overlay not found: $ov"
+            unzip -l "$ov" >/dev/null 2>&1 || chess_die "invalid overlay APK: $ov"
+            name="$(chess_pkg_name "$ov")"
+            [ -n "$name" ] || chess_die "invalid overlay name: $ov"
+            cp "$ov" "$dest/system/overlay/$name.apk"
+            chmod 0755 "$dest/system/overlay"
+            chmod 0644 "$dest/system/overlay/$name.apk"
+            printf '%s\n' "$name.apk" >> "$dest/system/chessdr0id/overlays.list"
+        done
     fi
 
     rendered="$(cat "$CHESS_ROOT/common/recovery/update-binary.in")"
@@ -628,10 +668,7 @@ chess_stage() {
         chmod 0644 "$dest/system/priv-app/F-DroidPrivilegedExtension/F-DroidPrivilegedExtension.apk"
         chmod 0644 "$dest/system/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
     fi
-    if [ -f "$dest/system/app/MaterialFiles/MaterialFiles.apk" ]; then
-        chmod 0755 "$dest/system/app" "$dest/system/app/MaterialFiles"
-        chmod 0644 "$dest/system/app/MaterialFiles/MaterialFiles.apk"
-    fi
+
 }
 
 chess_zip_stage() {
@@ -719,9 +756,11 @@ chess_manifest() {
         printf '  "fdroid_privileged": %s,\n' "$([ -n "${CHESS_FDROID_PRIV_APK:-}" ] && echo true || echo false)"
         printf '  "fdroid_privileged_sha256": "%s",\n' "$([ -n "${CHESS_FDROID_PRIV_APK:-}" ] && sha256sum "$CHESS_FDROID_PRIV_APK" | awk '{print $1}' || echo "")"
         printf '  "fdroid_privileged_xml_sha256": "%s",\n' "$([ -n "${CHESS_FDROID_PRIV_XML:-}" ] && sha256sum "$CHESS_FDROID_PRIV_XML" | awk '{print $1}' || echo "")"
-        printf '  "materialfiles": %s,\n' "$([ -n "${CHESS_MATERIALFILES_APK:-}" ] && echo true || echo false)"
-        printf '  "materialfiles_version": "%s",\n' "${CHESS_MATERIALFILES_VERSION:-}"
-        printf '  "materialfiles_sha256": "%s",\n' "$([ -n "${CHESS_MATERIALFILES_APK:-}" ] && sha256sum "$CHESS_MATERIALFILES_APK" | awk '{print $1}' || echo "")"
+        printf '  "extra_apps": %s,\n' "${#CHESS_EXTRA_APPS[@]}"
+        printf '  "overlays": %s,\n' "${#CHESS_OVERLAYS[@]}"
+        printf '  "debug_tools": %s,\n' "$([ "$CHESS_DEBUG_TOOLS" = "1" ] && echo true || echo false)"
+        printf '  "google_sans": %s,\n' "$([ "$CHESS_GOOGLE_SANS" = "1" ] && echo true || echo false)"
+        printf '  "wallpaper": true,\n'
         printf '  "package": "%s",\n' "$(basename "$CHESS_OUTPUT")"
         printf '  "sha256": "%s",\n' "$pkg_sha"
         printf '  "uninstall": "%s",\n' "$([ -n "$uninstall_sha" ] && basename "$CHESS_UNINSTALL" || echo "")"
@@ -757,11 +796,15 @@ chess_summary() {
     else
         printf '   Privileged Extension: not included\n'
     fi
-    if [ -n "${CHESS_MATERIALFILES_APK:-}" ]; then
-        printf '   Material Files: included (%s)\n' "${CHESS_MATERIALFILES_VERSION:-unknown}"
-    else
-        printf '   Material Files: not included\n'
+    if [ "${#CHESS_EXTRA_APPS[@]}" -gt 0 ]; then
+        printf '   Extra apps: %s\n' "${#CHESS_EXTRA_APPS[@]}"
     fi
+    if [ "${#CHESS_OVERLAYS[@]}" -gt 0 ]; then
+        printf '   Overlays: %s\n' "${#CHESS_OVERLAYS[@]}"
+    fi
+    printf '   Debug tools (chessdbg): %s\n' "$([ "$CHESS_DEBUG_TOOLS" = "1" ] && echo included || echo disabled)"
+    printf '   Google Sans font: %s\n' "$([ "$CHESS_GOOGLE_SANS" = "1" ] && echo included || echo stock)"
+    printf '   Wallpaper: bundled (asks in recovery)\n'
     printf '   Manifest: %s\n' "$CHESS_MANIFEST"
     if [ "${AB_DEVICE:-0}" = "1" ]; then
         printf '   Note: A/B device; use a recovery that mounts logical system partitions.\n'
@@ -807,7 +850,6 @@ chess_build() {
     fi
 
     chess_prepare_fdroid
-    chess_prepare_materialfiles
     chess_stage
     chess_package
 
