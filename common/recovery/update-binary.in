@@ -55,8 +55,9 @@ log_append "=================="
 ui_print " "
 ui_print "======================================"
 ui_print " ChessDroid @VERSION@"
+ui_print " Codename: @CODENAME@"
 ui_print " @DEVICE_NAME@ (@DEVICE@)"
-ui_print " Arch: @ARCH@  API: @API@"
+ui_print " Arch: @ARCH@  API: @API@  SDK: @MIN_SDK@-@MAX_SDK@"
 ui_print "======================================"
 ui_print " "
 
@@ -142,6 +143,17 @@ if [ "$MATCH" -ne 1 ]; then
     abort "This package is for: @DEVICES@"
 fi
 ui_print "- Device check passed: $DETECTED"
+
+SDK="$(getprop ro.build.version.sdk 2>/dev/null)"
+case "$SDK" in
+    ''|*[!0-9]*) SDK="" ;;
+esac
+if [ -n "$SDK" ]; then
+    if [ "$SDK" -lt @MIN_SDK@ ] || [ "$SDK" -gt @MAX_SDK@ ]; then
+        abort "Unsupported Android SDK $SDK (this build requires @MIN_SDK@-@MAX_SDK@)."
+    fi
+    ui_print "- Android SDK check passed: $SDK"
+fi
 
 command -v unzip >/dev/null 2>&1 || abort "unzip is required in recovery."
 

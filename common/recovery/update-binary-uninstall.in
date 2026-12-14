@@ -21,6 +21,7 @@ abort() {
 ui_print " "
 ui_print "======================================"
 ui_print " ChessDroid @VERSION@ uninstaller"
+ui_print " Codename: @CODENAME@"
 ui_print " @DEVICE_NAME@ (@DEVICE@)"
 ui_print "======================================"
 ui_print " "

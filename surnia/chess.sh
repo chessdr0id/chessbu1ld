@@ -4,18 +4,20 @@ if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
 set -euo pipefail
 
-DEVICE=bangkk
-DEVICE_NAME="Motorola Moto G84 5G"
-MODELS="bangkk"
-ARCH=arm64
-API=33
-SCREEN_WIDTH=1080
-SCREEN_HEIGHT=2400
+DEVICE=surnia
+DEVICE_NAME="Motorola Moto E (2015)"
+MODELS="surnia"
+ARCH=armv7
+API=24
+MIN_SDK=24
+MAX_SDK=25
+SCREEN_WIDTH=540
+SCREEN_HEIGHT=960
 SCREEN_FPS=30
 FRAME_FORMAT=jpg
-AB_DEVICE=1
 VERSION=1.0
 VERSION_CODE=1
+CODENAME="Opening Move (O)"
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
 

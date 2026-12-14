@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-DEVICES=(harpia athene bangkk)
+DEVICES=(harpia athene osprey surnia otus merlin lux)
 
 usage() {
     printf 'ChessDroid recovery package builder\n\n'
@@ -27,6 +27,8 @@ usage() {
     printf '      --no-debug-tools  Do not install chessdbg (ADB/Wi-Fi toggle)\n'
     printf '      --google-sans     Replace Roboto with Google Sans (default)\n'
     printf '      --no-google-sans  Keep the stock Roboto fonts\n'
+    printf '      --build-overlays  Compile clock/status bar overlays on the host\n'
+    printf '      --no-theme        Do not build the theme overlays\n'
     printf '      --doctor          Check host dependencies\n'
     printf '  -h, --help            Show this help\n'
     printf '\nToolchain:\n'
@@ -35,7 +37,7 @@ usage() {
     printf '\nExamples:\n'
     printf '  ./build.sh harpia\n'
     printf '  ./build.sh all --no-bootanim\n'
-    printf '  ./build.sh bangkk --bootanim-only\n'
+    printf '  ./build.sh osprey --bootanim-only\n'
 }
 
 list_devices() {
@@ -127,6 +129,20 @@ doctor() {
     else
         printf '  missing ImageMagick\n'
         failed=1
+    fi
+
+    for cmd in aapt2 apksigner keytool; do
+        if command -v "$cmd" >/dev/null 2>&1; then
+            printf '  ok      %s\n' "$cmd"
+        else
+            printf '  missing %s (required for theme overlays)\n' "$cmd"
+            failed=1
+        fi
+    done
+    if [ -s "$ROOT/temp/framework/android-24.jar" ] || [ -s "$ROOT/temp/framework/android-25.jar" ]; then
+        printf '  ok      android.jar (cached)\n'
+    else
+        printf '  note    android.jar will be downloaded on first theme build\n'
     fi
 
     if [ -f "$ROOT/assets/logo.jpg" ]; then
@@ -261,6 +277,15 @@ while (($#)); do
             ;;
         --no-google-sans)
             CHESS_GOOGLE_SANS=0
+            ;;
+        --build-overlays)
+            PASS_ARGS+=("--build-overlays")
+            ;;
+        --theme)
+            PASS_ARGS+=("--theme")
+            ;;
+        --no-theme)
+            PASS_ARGS+=("--no-theme")
             ;;
         --doctor)
             doctor

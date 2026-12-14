@@ -47,6 +47,21 @@ chess_init() {
     : "${FRAME_FORMAT:=png}"
     : "${VERSION:=1.0}"
     : "${VERSION_CODE:=1}"
+    : "${MIN_SDK:=$API}"
+    : "${MAX_SDK:=$API}"
+    : "${CODENAME:=}"
+
+    case "${VERSION%%.*}" in
+        ''|*[!0-9]*) chess_die "invalid VERSION: $VERSION" ;;
+    esac
+    [ "$MIN_SDK" -le "$MAX_SDK" ] || chess_die "MIN_SDK ($MIN_SDK) is greater than MAX_SDK ($MAX_SDK)"
+    if [ "$API" -lt "$MIN_SDK" ] || [ "$API" -gt "$MAX_SDK" ]; then
+        chess_die "API ($API) is outside the supported SDK range ($MIN_SDK-$MAX_SDK)"
+    fi
+    if [ "${VERSION%%.*}" -ge 2 ]; then
+        [ "$MIN_SDK" -ge 26 ] || chess_die "VERSION $VERSION requires MIN_SDK >= 26"
+        [ "$MAX_SDK" -le 27 ] || chess_die "VERSION $VERSION requires MAX_SDK <= 27"
+    fi
 
     CHESS_BUILD_DIR="$CHESS_ROOT/build"
     CHESS_TEMP_DIR="$CHESS_ROOT/temp"
@@ -69,6 +84,9 @@ chess_parse_flags() {
     CHESS_FDROID="${CHESS_FDROID:-1}"
     CHESS_DEBUG_TOOLS="${CHESS_DEBUG_TOOLS:-1}"
     CHESS_GOOGLE_SANS="${CHESS_GOOGLE_SANS:-1}"
+    CHESS_THEME="${CHESS_THEME:-0}"
+    CHESS_KEYSTORE_PASS="${CHESS_KEYSTORE_PASS:-chessdr0id}"
+    CHESS_KEY_ALIAS="${CHESS_KEY_ALIAS:-chessdr0id}"
     CHESS_EXTRA_APPS=()
     CHESS_OVERLAYS=()
 
@@ -111,6 +129,12 @@ chess_parse_flags() {
             --no-google-sans)
                 CHESS_GOOGLE_SANS=0
                 ;;
+            --build-overlays|--theme)
+                CHESS_THEME=1
+                ;;
+            --no-theme)
+                CHESS_THEME=0
+                ;;
             -h|--help)
                 printf 'Usage: bash %s/chess.sh [options]\n' "$DEVICE"
                 printf '  --no-bootanim    Skip bootanimation generation\n'
@@ -124,6 +148,8 @@ chess_parse_flags() {
                 printf '  --no-debug-tools Do not install chessdbg (ADB/Wi-Fi toggle)\n'
                 printf '  --google-sans    Replace Roboto with Google Sans (default)\n'
                 printf '  --no-google-sans Keep the stock Roboto fonts\n'
+                printf '  --build-overlays Compile the clock/status bar overlays on the host\n'
+                printf '  --no-theme       Do not build the theme overlays\n'
                 exit 0
                 ;;
             *)
@@ -545,6 +571,9 @@ chess_stage() {
         printf 'CHESSDROID_DEVICE_NAME=%s\n' "$DEVICE_NAME"
         printf 'CHESSDROID_ARCH=%s\n' "$ARCH"
         printf 'CHESSDROID_API=%s\n' "$API"
+        printf 'CHESSDROID_MIN_SDK=%s\n' "$MIN_SDK"
+        printf 'CHESSDROID_MAX_SDK=%s\n' "$MAX_SDK"
+        printf 'CHESSDROID_CODENAME=%s\n' "$CODENAME"
         printf 'CHESSDROID_BUILD_DATE=%s\n' "$CHESS_BUILD_DATE"
         printf 'CHESSDROID_BUILD_ID=%s\n' "$CHESS_BUILD_ID"
         printf 'CHESSDROID_PACKAGE=recovery\n'
@@ -553,6 +582,7 @@ chess_stage() {
         printf 'CHESSDROID_FDROID_PRIVILEGED=%s\n' "$([ -n "${CHESS_FDROID_PRIV_APK:-}" ] && echo 1 || echo 0)"
         printf 'CHESSDROID_DEBUG_TOOLS=%s\n' "$CHESS_DEBUG_TOOLS"
         printf 'CHESSDROID_GOOGLE_SANS=%s\n' "$CHESS_GOOGLE_SANS"
+        printf 'CHESSDROID_THEME=%s\n' "$CHESS_THEME"
         printf 'CHESSDROID_EXTRA_APPS=%s\n' "${#CHESS_EXTRA_APPS[@]}"
         printf 'CHESSDROID_OVERLAYS=%s\n' "${#CHESS_OVERLAYS[@]}"
     } > "$dest/system/chessdr0id/info.env"
@@ -642,6 +672,9 @@ chess_stage() {
     rendered="${rendered//@VERSION_CODE@/$VERSION_CODE}"
     rendered="${rendered//@ARCH@/$ARCH}"
     rendered="${rendered//@API@/$API}"
+    rendered="${rendered//@MIN_SDK@/$MIN_SDK}"
+    rendered="${rendered//@MAX_SDK@/$MAX_SDK}"
+    rendered="${rendered//@CODENAME@/$CODENAME}"
     rendered="${rendered//@BUILD_DATE@/$CHESS_BUILD_DATE}"
     rendered="${rendered//@BUILD_ID@/$CHESS_BUILD_ID}"
     printf '%s\n' "$rendered" > "$meta/update-binary"
@@ -711,6 +744,9 @@ chess_stage_uninstall() {
     rendered="${rendered//@DEVICE_NAME@/$DEVICE_NAME}"
     rendered="${rendered//@VERSION@/$VERSION}"
     rendered="${rendered//@VERSION_CODE@/$VERSION_CODE}"
+    rendered="${rendered//@MIN_SDK@/$MIN_SDK}"
+    rendered="${rendered//@MAX_SDK@/$MAX_SDK}"
+    rendered="${rendered//@CODENAME@/$CODENAME}"
     printf '%s\n' "$rendered" > "$meta/update-binary"
     : > "$meta/updater-script"
 
@@ -748,6 +784,9 @@ chess_manifest() {
         printf '  "build_date": "%s",\n' "$CHESS_BUILD_DATE"
         printf '  "arch": "%s",\n' "$ARCH"
         printf '  "api": %s,\n' "$API"
+        printf '  "min_sdk": %s,\n' "$MIN_SDK"
+        printf '  "max_sdk": %s,\n' "$MAX_SDK"
+        printf '  "codename": "%s",\n' "$CODENAME"
         printf '  "bootanimation": %s,\n' "$([ "$CHESS_NO_BOOTANIM" = "0" ] && echo true || echo false)"
         printf '  "bootanimation_zip": "%s",\n' "$([ "$CHESS_NO_BOOTANIM" = "0" ] && basename "${CHESS_BOOTANIM_COPY:-}" || echo "")"
         printf '  "bootanimation_preview": "%s",\n' "$([ "$CHESS_NO_BOOTANIM" = "0" ] && basename "$CHESS_BOOTANIM_PREVIEW" || echo "")"
@@ -760,6 +799,7 @@ chess_manifest() {
         printf '  "overlays": %s,\n' "${#CHESS_OVERLAYS[@]}"
         printf '  "debug_tools": %s,\n' "$([ "$CHESS_DEBUG_TOOLS" = "1" ] && echo true || echo false)"
         printf '  "google_sans": %s,\n' "$([ "$CHESS_GOOGLE_SANS" = "1" ] && echo true || echo false)"
+        printf '  "theme": %s,\n' "$([ "$CHESS_THEME" = "1" ] && echo true || echo false)"
         printf '  "wallpaper": true,\n'
         printf '  "package": "%s",\n' "$(basename "$CHESS_OUTPUT")"
         printf '  "sha256": "%s",\n' "$pkg_sha"
@@ -769,13 +809,130 @@ chess_manifest() {
     } > "$out"
 }
 
+chess_theme_android_jar() {
+    local jar="$CHESS_TEMP_DIR/framework/android-$API.jar"
+    local archive url
+
+    if [ -n "${CHESS_ANDROID_JAR:-}" ]; then
+        [ -f "$CHESS_ANDROID_JAR" ] || chess_die "CHESS_ANDROID_JAR not found: $CHESS_ANDROID_JAR"
+        printf '%s\n' "$CHESS_ANDROID_JAR"
+        return 0
+    fi
+    if [ -s "$jar" ]; then
+        printf '%s\n' "$jar"
+        return 0
+    fi
+
+    case "$API" in
+        24) archive="platform-24_r02.zip" ;;
+        25) archive="platform-25_r03.zip" ;;
+        *) chess_die "theme overlays are only configured for API 24-25 (got $API)" ;;
+    esac
+
+    if [ "$CHESS_OFFLINE" = "1" ]; then
+        chess_die "android.jar for API $API is not cached; run once online or set CHESS_ANDROID_JAR"
+    fi
+
+    chess_require unzip
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        chess_die "curl or wget is required to download android.jar"
+    fi
+
+    mkdir -p "$CHESS_TEMP_DIR/framework"
+    url="https://dl.google.com/android/repository/$archive"
+    chess_log "Downloading Android platform $API (android.jar)..." >&2
+    chess_download "$url" "$CHESS_TEMP_DIR/framework/$archive" ||
+        chess_die "failed to download $url"
+
+    unzip -p "$CHESS_TEMP_DIR/framework/$archive" 'android-*/android.jar' > "$jar.tmp" ||
+        chess_die "failed to extract android.jar from $archive"
+    [ -s "$jar.tmp" ] || chess_die "android.jar not found inside $archive"
+    mv "$jar.tmp" "$jar"
+    rm -f "$CHESS_TEMP_DIR/framework/$archive"
+
+    printf '%s\n' "$jar"
+}
+
+chess_theme_keystore() {
+    local ks="${CHESS_KEYSTORE:-$CHESS_TEMP_DIR/keystore/chessdr0id.jks}"
+
+    if [ -f "$ks" ]; then
+        printf '%s\n' "$ks"
+        return 0
+    fi
+
+    chess_require keytool
+    mkdir -p "$(dirname -- "$ks")"
+    chess_log "Generating overlay signing key..." >&2
+    keytool -genkeypair \
+        -keystore "$ks" \
+        -storepass "$CHESS_KEYSTORE_PASS" \
+        -keypass "$CHESS_KEYSTORE_PASS" \
+        -alias "$CHESS_KEY_ALIAS" \
+        -keyalg RSA \
+        -keysize 2048 \
+        -validity 10000 \
+        -dname 'CN=chessdr0id, O=chessdr0id, C=BR' >/dev/null ||
+        chess_die "failed to generate overlay keystore"
+    chmod 0600 "$ks"
+
+    printf '%s\n' "$ks"
+}
+
+chess_build_overlays() {
+    local jar ks out src name work signed
+
+    chess_require aapt2
+    chess_require apksigner
+    jar="$(chess_theme_android_jar)"
+    ks="$(chess_theme_keystore)"
+    out="$CHESS_TEMP_DIR/overlays"
+    mkdir -p "$out"
+    rm -rf "${out:?}"/*
+
+    for src in "$CHESS_ROOT"/overlays/*/; do
+        [ -f "$src/AndroidManifest.xml" ] || continue
+        [ -d "$src/res" ] || chess_die "theme overlay missing res/: $src"
+        name="$(basename -- "$src")"
+        work="$out/work-$name"
+        mkdir -p "$work"
+
+        chess_log "Building theme overlay: $name"
+        aapt2 compile --dir "$src/res" -o "$work/resources.zip" ||
+            chess_die "aapt2 compile failed for overlay $name"
+        aapt2 link \
+            -o "$work/unsigned.apk" \
+            --manifest "$src/AndroidManifest.xml" \
+            -R "$work/resources.zip" \
+            -I "$jar" \
+            --auto-add-overlay ||
+            chess_die "aapt2 link failed for overlay $name"
+
+        signed="$out/chessdr0id-theme-$name.apk"
+        apksigner sign \
+            --ks "$ks" \
+            --ks-pass "pass:$CHESS_KEYSTORE_PASS" \
+            --key-pass "pass:$CHESS_KEYSTORE_PASS" \
+            --min-sdk-version "$MIN_SDK" \
+            --max-sdk-version "$MAX_SDK" \
+            --v4-signing-enabled false \
+            --out "$signed" \
+            "$work/unsigned.apk" >/dev/null ||
+            chess_die "apksigner failed for overlay $name"
+
+        rm -rf "$work"
+        CHESS_OVERLAYS+=("$signed")
+    done
+}
+
 chess_summary() {
     printf '\n'
     printf '======================================\n'
     printf ' ChessDroid build completed\n'
     printf '   Device: %s (%s)\n' "$DEVICE" "$DEVICE_NAME"
     printf '   Version: %s (%s)\n' "$VERSION" "$CHESS_BUILD_ID"
-    printf '   Arch: %s, API: %s\n' "$ARCH" "$API"
+    printf '   Codename: %s\n' "${CODENAME:-none}"
+    printf '   Arch: %s, API: %s, SDK: %s-%s\n' "$ARCH" "$API" "$MIN_SDK" "$MAX_SDK"
     printf '   Screen: %sx%s @ %sfps\n' "$SCREEN_WIDTH" "$SCREEN_HEIGHT" "$SCREEN_FPS"
     printf '   Package: %s\n' "$CHESS_OUTPUT"
     printf '   SHA256: %s\n' "$(sha256sum "$CHESS_OUTPUT" | awk '{print $1}')"
@@ -804,6 +961,7 @@ chess_summary() {
     fi
     printf '   Debug tools (chessdbg): %s\n' "$([ "$CHESS_DEBUG_TOOLS" = "1" ] && echo included || echo disabled)"
     printf '   Google Sans font: %s\n' "$([ "$CHESS_GOOGLE_SANS" = "1" ] && echo included || echo stock)"
+    printf '   Theme overlays: %s\n' "$([ "$CHESS_THEME" = "1" ] && echo included || echo disabled)"
     printf '   Wallpaper: bundled (asks in recovery)\n'
     printf '   Manifest: %s\n' "$CHESS_MANIFEST"
     if [ "${AB_DEVICE:-0}" = "1" ]; then
@@ -842,6 +1000,10 @@ chess_build() {
     mkdir -p "$CHESS_BUILD_DIR" "$CHESS_TEMP_DIR"
 
     chess_compile
+
+    if [ "$CHESS_THEME" = "1" ]; then
+        chess_build_overlays
+    fi
 
     if [ "$CHESS_NO_BOOTANIM" = "0" ]; then
         chess_bootanimation
