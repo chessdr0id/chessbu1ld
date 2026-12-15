@@ -59,8 +59,8 @@ chess_init() {
         chess_die "API ($API) is outside the supported SDK range ($MIN_SDK-$MAX_SDK)"
     fi
     if [ "${VERSION%%.*}" -ge 2 ]; then
-        [ "$MIN_SDK" -ge 26 ] || chess_die "VERSION $VERSION requires MIN_SDK >= 26"
-        [ "$MAX_SDK" -le 27 ] || chess_die "VERSION $VERSION requires MAX_SDK <= 27"
+        [ "$MIN_SDK" -ge 24 ] || chess_die "VERSION $VERSION requires MIN_SDK >= 24"
+        [ "$MAX_SDK" -le 25 ] || chess_die "VERSION $VERSION requires MAX_SDK <= 25"
     fi
 
     CHESS_BUILD_DIR="$CHESS_ROOT/build"
