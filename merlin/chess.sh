@@ -18,6 +18,8 @@ FRAME_FORMAT=jpg
 VERSION=2.0
 VERSION_CODE=2
 CODENAME="Gambit (G)"
+# Experimental: LineageOS 15.1 for merlin is unofficial/experimental.
+EXPERIMENTAL=1
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
 

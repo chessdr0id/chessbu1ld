@@ -46,6 +46,7 @@ chess_init() {
     : "${MIN_SDK:=$API}"
     : "${MAX_SDK:=$API}"
     : "${CODENAME:=}"
+    : "${EXPERIMENTAL:=0}"
 
     case "${VERSION%%.*}" in
         ''|*[!0-9]*) chess_die "invalid VERSION: $VERSION" ;;
@@ -921,12 +922,19 @@ chess_summary() {
     if [ "${AB_DEVICE:-0}" = "1" ]; then
         printf '   Note: A/B device; use a recovery that mounts logical system partitions.\n'
     fi
+    if [ "${EXPERIMENTAL:-0}" = "1" ]; then
+        printf '   Note: experimental profile; use an unofficial/experimental Android 8.x ROM.\n'
+    fi
     printf '======================================\n'
 }
 
 chess_build() {
     chess_parse_flags "$@"
     chess_init
+
+    if [ "${EXPERIMENTAL:-0}" = "1" ]; then
+        chess_warn "$DEVICE is an experimental profile; use an unofficial/experimental Android 8.x ROM"
+    fi
 
     if [ "$CHESS_NO_UNINSTALL" = "1" ]; then
         rm -f "$CHESS_UNINSTALL" "$CHESS_UNINSTALL.sha256"

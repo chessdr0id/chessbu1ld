@@ -9,7 +9,7 @@ cd "$ROOT"
 
 source "$ROOT/lib/common.sh"
 
-DEVICES=(harpia athene osprey surnia otus merlin lux cedric potter montana sanders evert)
+DEVICES=(harpia athene osprey surnia otus merlin lux cedric potter montana sanders)
 
 usage() {
     printf 'ChessDroid recovery package builder\n\n'

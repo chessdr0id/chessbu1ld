@@ -103,13 +103,12 @@ other Android 8.x ROM; official and unofficial builds are accepted.
 - [x] **Motorola Moto G3 (2015)** — `osprey` (min SDK 26, max SDK 27)
 - [x] **Motorola Moto E LTE (2015)** — `surnia` (min SDK 26, max SDK 27)
 - [x] **Motorola Moto E 3G (2015)** — `otus` (min SDK 26, max SDK 27)
-- [x] **Motorola Moto G3 Turbo** — `merlin` (min SDK 26, max SDK 27)
+- [x] **Motorola Moto G3 Turbo** — `merlin` (min SDK 26, max SDK 27; experimental — unofficial/experimental Android 8.x ROM required)
 - [x] **Motorola Moto X Play** — `lux` (min SDK 26, max SDK 27)
 - [x] **Motorola Moto G5** — `cedric` (min SDK 26, max SDK 27)
 - [x] **Motorola Moto G5 Plus** — `potter` (min SDK 26, max SDK 27)
 - [x] **Motorola Moto G5S** — `montana` (min SDK 26, max SDK 27)
 - [x] **Motorola Moto G5S Plus** — `sanders` (min SDK 26, max SDK 27)
-- [x] **Motorola Moto G6 Plus** — `evert` (min SDK 26, max SDK 27; A/B device)
 
 ### version codenames
 
