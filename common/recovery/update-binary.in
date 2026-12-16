@@ -248,16 +248,13 @@ if [ -f "$TMPD/system/media/bootanimation.zip" ]; then
     : > "$SYSDIR/chessdr0id/bootanimation.installed"
 fi
 
-mkdir -p "$SYSDIR/bin" "$SYSDIR/chessdr0id" "$SYSDIR/media"
+mkdir -p "$SYSDIR/chessdr0id" "$SYSDIR/media"
 cp -Rf "$TMPD/system/." "$SYSDIR/" || abort "Failed to install files."
+rm -f "$SYSDIR/bin/chessmngr" "$SYSDIR/bin/chessdbg"
 
-chmod 0755 "$SYSDIR/bin/chessmngr"
 chmod 0644 "$SYSDIR/chessdr0id/info.env"
 if [ -f "$SYSDIR/media/bootanimation.zip" ]; then
     chmod 0644 "$SYSDIR/media/bootanimation.zip"
-fi
-if [ -f "$SYSDIR/bin/chessdbg" ]; then
-    chmod 0755 "$SYSDIR/bin/chessdbg"
 fi
 if [ -f "$SYSDIR/chessdr0id/apps.list" ]; then
     while IFS= read -r appname; do
@@ -352,18 +349,16 @@ elif [ -f "$SYSDIR/chessdr0id/fonts.installed" ]; then
 fi
 
 if command -v restorecon >/dev/null 2>&1; then
-    restorecon -R "$SYSDIR/bin/chessmngr" "$SYSDIR/chessdr0id" 2>/dev/null
+    restorecon -R "$SYSDIR/chessdr0id" 2>/dev/null
     [ -f "$SYSDIR/media/bootanimation.zip" ] && restorecon "$SYSDIR/media/bootanimation.zip" 2>/dev/null
-    [ -f "$SYSDIR/bin/chessdbg" ] && restorecon "$SYSDIR/bin/chessdbg" 2>/dev/null
     [ -d "$SYSDIR/app" ] && restorecon -R "$SYSDIR/app" 2>/dev/null
     [ -d "$SYSDIR/overlay" ] && restorecon -R "$SYSDIR/overlay" 2>/dev/null
     [ -d "$SYSDIR/priv-app/F-DroidPrivilegedExtension" ] && restorecon -R "$SYSDIR/priv-app/F-DroidPrivilegedExtension" 2>/dev/null
     [ -f "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" ] &&
         restorecon "$SYSDIR/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml" 2>/dev/null
 else
-    chcon u:object_r:system_file:s0 "$SYSDIR/bin/chessmngr" "$SYSDIR/chessdr0id/info.env" 2>/dev/null
+    chcon u:object_r:system_file:s0 "$SYSDIR/chessdr0id/info.env" 2>/dev/null
     [ -f "$SYSDIR/media/bootanimation.zip" ] && chcon u:object_r:system_file:s0 "$SYSDIR/media/bootanimation.zip" 2>/dev/null
-    [ -f "$SYSDIR/bin/chessdbg" ] && chcon u:object_r:system_file:s0 "$SYSDIR/bin/chessdbg" 2>/dev/null
     [ -d "$SYSDIR/app" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/app" 2>/dev/null
     [ -d "$SYSDIR/overlay" ] && chcon -R u:object_r:system_file:s0 "$SYSDIR/overlay" 2>/dev/null
     [ -d "$SYSDIR/priv-app/F-DroidPrivilegedExtension" ] &&
@@ -463,9 +458,8 @@ fi
 
 ui_print " "
 ui_print "- Files installed to $SYSDIR"
-ui_print "- chessmngr available in /system/bin"
-if [ -f "$SYSDIR/bin/chessdbg" ]; then
-    ui_print "- chessdbg available (ADB/Wi-Fi toggle)"
+if [ -f "$SYSDIR/app/ChessManager/ChessManager.apk" ]; then
+    ui_print "- ChessManager app installed"
 fi
 if [ "$FDROID_INSTALL" -eq 1 ]; then
     ui_print "- F-Droid appears in the app drawer after reboot"

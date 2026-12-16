@@ -7,7 +7,9 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-DEVICES=(harpia athene osprey surnia otus merlin lux)
+source "$ROOT/lib/common.sh"
+
+DEVICES=(harpia athene osprey surnia otus merlin lux cedric potter montana sanders evert)
 
 usage() {
     printf 'ChessDroid recovery package builder\n\n'
@@ -20,20 +22,21 @@ usage() {
     printf '      --no-bootanim     Build without bootanimation\n'
     printf '      --no-uninstall    Do not build the uninstall package\n'
     printf '      --bootanim-only   Only regenerate the bootanimation\n'
-    printf '      --offline         Use the vendored chessmngr.c (no download)\n'
+    printf '      --offline         Do not download missing dependencies\n'
     printf '      --no-fdroid       Do not bundle the F-Droid APK\n'
     printf '      --app <apk>       Bundle an extra APK (repeatable)\n'
+    printf '      --no-app          Do not build/bundle ChessManager.apk\n'
+    printf '      --with-app        Build/bundle ChessManager.apk (default)\n'
+    printf '      --app-src <dir>   ChessManager source directory\n'
+    printf '      --app-keystore <jks>  Keystore used to sign ChessManager.apk\n'
+    printf '      --app-key-alias <alias> Key alias for ChessManager.apk\n'
     printf '      --overlay <apk>   Bundle an RRO overlay APK (repeatable)\n'
-    printf '      --no-debug-tools  Do not install chessdbg (ADB/Wi-Fi toggle)\n'
     printf '      --google-sans     Replace Roboto with Google Sans (default)\n'
     printf '      --no-google-sans  Keep the stock Roboto fonts\n'
     printf '      --build-overlays  Compile clock/status bar overlays on the host\n'
     printf '      --no-theme        Do not build the theme overlays\n'
     printf '      --doctor          Check host dependencies\n'
     printf '  -h, --help            Show this help\n'
-    printf '\nToolchain:\n'
-    printf '  x86_64  Android NDK (downloaded to temp/ on first build)\n'
-    printf '  aarch64 Termux fallback (clang + ndk-multilib + chessutils)\n'
     printf '\nExamples:\n'
     printf '  ./build.sh harpia\n'
     printf '  ./build.sh all --no-bootanim\n'
@@ -52,7 +55,7 @@ list_devices() {
 
 doctor() {
     local failed=0
-    local cmd host clang ndk_found
+    local cmd host
     host="$(uname -m)"
     printf '  host    %s\n' "$host"
 
@@ -65,62 +68,11 @@ doctor() {
         fi
     done
 
-    case "$host" in
-        x86_64|amd64)
-            printf '  mode    x86_64 main (Android NDK)\n'
-            if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
-                printf '  ok      curl/wget\n'
-            else
-                printf '  missing curl or wget (required to fetch the NDK)\n'
-                failed=1
-            fi
-
-            ndk_found=0
-            for clang in \
-                "${ANDROID_NDK_HOME:-}" \
-                "${ANDROID_NDK_ROOT:-}" \
-                "${NDK:-}" \
-                "${ANDROID_NDK:-}"; do
-                [ -n "$clang" ] || continue
-                if [ -x "$clang/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
-                    printf '  ok      Android NDK (%s)\n' "$clang"
-                    ndk_found=1
-                    break
-                fi
-            done
-            if [ "$ndk_found" = 0 ]; then
-                for clang in "$ROOT"/temp/android-ndk-*/toolchains/llvm/prebuilt/*/bin/clang; do
-                    if [ -x "$clang" ]; then
-                        printf '  ok      cached NDK (%s)\n' "$clang"
-                        ndk_found=1
-                        break
-                    fi
-                done
-            fi
-            if [ "$ndk_found" = 0 ]; then
-                printf '  note    Android NDK will be downloaded to temp/ on first build\n'
-            fi
-            ;;
-        aarch64|arm64)
-            printf '  mode    Termux fallback\n'
-            if command -v clang >/dev/null 2>&1; then
-                printf '  ok      clang (%s)\n' "$(clang --version | head -n 1)"
-            else
-                printf '  missing Termux clang\n'
-                failed=1
-            fi
-            if [ -d "${PREFIX:-/nonexistent}/opt/ndk-multilib/arm-linux-androideabi/lib" ]; then
-                printf '  ok      ndk-multilib armv7 libraries\n'
-            else
-                printf '  missing ndk-multilib armv7 libraries\n'
-                failed=1
-            fi
-            ;;
-        *)
-            printf '  unsupported host architecture: %s\n' "$host"
-            failed=1
-            ;;
-    esac
+    if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
+        printf '  ok      curl/wget\n'
+    else
+        printf '  note    curl or wget not found (needed for first downloads)\n'
+    fi
 
     if command -v magick >/dev/null 2>&1; then
         printf '  ok      magick (%s)\n' "$(magick -version | head -n 1)"
@@ -131,18 +83,24 @@ doctor() {
         failed=1
     fi
 
-    for cmd in aapt2 apksigner keytool; do
+    for cmd in aapt2 apksigner keytool javac d8; do
         if command -v "$cmd" >/dev/null 2>&1; then
             printf '  ok      %s\n' "$cmd"
         else
-            printf '  missing %s (required for theme overlays)\n' "$cmd"
+            printf '  missing %s (required for overlays and ChessManager)\n' "$cmd"
             failed=1
         fi
     done
-    if [ -s "$ROOT/temp/framework/android-24.jar" ] || [ -s "$ROOT/temp/framework/android-25.jar" ]; then
+    if [ -f "${CHESS_APP_SRC:-$ROOT/../android_packages_apps_ChessManager}/AndroidManifest.xml" ]; then
+        printf '  ok      ChessManager source\n'
+    else
+        printf '  note    ChessManager source not found (clone android_packages_apps_ChessManager or set CHESS_APP_SRC)\n'
+    fi
+    if [ -s "$ROOT/temp/framework/android-24.jar" ] || [ -s "$ROOT/temp/framework/android-25.jar" ] ||
+        [ -s "$ROOT/temp/framework/android-26.jar" ] || [ -s "$ROOT/temp/framework/android-27.jar" ]; then
         printf '  ok      android.jar (cached)\n'
     else
-        printf '  note    android.jar will be downloaded on first theme build\n'
+        printf '  note    android.jar will be downloaded on the first app/theme build\n'
     fi
 
     if [ -f "$ROOT/assets/logo.jpg" ]; then
@@ -214,8 +172,9 @@ export CHESS_NO_UNINSTALL=0
 export CHESS_BOOTANIM_ONLY=0
 export CHESS_OFFLINE=0
 export CHESS_FDROID=1
-export CHESS_DEBUG_TOOLS=1
 export CHESS_GOOGLE_SANS=1
+export CHESS_APP="${CHESS_APP:-1}"
+export CHESS_APP_SRC="${CHESS_APP_SRC:-$ROOT/../android_packages_apps_ChessManager}"
 
 TARGETS=()
 PASS_ARGS=()
@@ -261,6 +220,44 @@ while (($#)); do
             PASS_ARGS+=("--app" "$2")
             shift
             ;;
+        --no-app)
+            CHESS_APP=0
+            PASS_ARGS+=("--no-app")
+            ;;
+        --with-app)
+            CHESS_APP=1
+            PASS_ARGS+=("--with-app")
+            ;;
+        --app-src)
+            [ $# -ge 2 ] || {
+                printf -- '--app-src requires a directory\n' >&2
+                exit 2
+            }
+            CHESS_APP_SRC="$2"
+            export CHESS_APP_SRC
+            PASS_ARGS+=("--app-src" "$2")
+            shift
+            ;;
+        --app-keystore)
+            [ $# -ge 2 ] || {
+                printf -- '--app-keystore requires a .jks path\n' >&2
+                exit 2
+            }
+            CHESS_APP_KEYSTORE="$2"
+            export CHESS_APP_KEYSTORE
+            PASS_ARGS+=("--app-keystore" "$2")
+            shift
+            ;;
+        --app-key-alias)
+            [ $# -ge 2 ] || {
+                printf -- '--app-key-alias requires an alias\n' >&2
+                exit 2
+            }
+            CHESS_APP_KEY_ALIAS="$2"
+            export CHESS_APP_KEY_ALIAS
+            PASS_ARGS+=("--app-key-alias" "$2")
+            shift
+            ;;
         --overlay)
             [ $# -ge 2 ] || {
                 printf '--overlay requires an APK path\n' >&2
@@ -268,9 +265,6 @@ while (($#)); do
             }
             PASS_ARGS+=("--overlay" "$2")
             shift
-            ;;
-        --no-debug-tools)
-            CHESS_DEBUG_TOOLS=0
             ;;
         --google-sans)
             CHESS_GOOGLE_SANS=1
@@ -317,6 +311,15 @@ for target in "${TARGETS[@]}"; do
         exit 2
     fi
 done
+
+if [ "${CHESS_APP:-1}" = "1" ] && [ "${CHESS_BOOTANIM_ONLY:-0}" != "1" ]; then
+    if [ ! -f "$CHESS_APP_SRC/AndroidManifest.xml" ]; then
+        printf 'ChessManager source not found: %s\n' "$CHESS_APP_SRC" >&2
+        printf 'Clone android_packages_apps_ChessManager next to chessbu1ld, set CHESS_APP_SRC, or pass --no-app.\n' >&2
+        exit 2
+    fi
+    chess_app_keystore >/dev/null
+fi
 
 for target in "${TARGETS[@]}"; do
     printf '\n[chessdr0id] Building %s\n' "$target"

@@ -8,16 +8,16 @@ DEVICE=surnia
 DEVICE_NAME="Motorola Moto E (2015)"
 MODELS="surnia"
 ARCH=armv7
-API=24
-MIN_SDK=24
-MAX_SDK=25
+API=27
+MIN_SDK=26
+MAX_SDK=27
 SCREEN_WIDTH=540
 SCREEN_HEIGHT=960
 SCREEN_FPS=30
 FRAME_FORMAT=jpg
-VERSION=1.0
-VERSION_CODE=1
-CODENAME="Opening Move (O)"
+VERSION=2.0
+VERSION_CODE=2
+CODENAME="Gambit (G)"
 
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)/lib/common.sh"
 

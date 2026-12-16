@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 
 CHESS_ROOT="${CHESS_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
-CHESS_NDK_VERSION="${CHESS_NDK_VERSION:-r30}"
-CHESS_NDK_URL="${CHESS_NDK_URL:-https://dl.google.com/android/repository/android-ndk-${CHESS_NDK_VERSION}-linux.zip}"
-CHESS_SOURCE_URL="${CHESS_SOURCE_URL:-https://raw.githubusercontent.com/chessdr0id/chessutils/refs/heads/main/bin/chessmngr.c}"
-CHESS_SOURCE_VENDORED="$CHESS_ROOT/common/src/chessmngr.c"
 CHESS_FDROID_URL="${CHESS_FDROID_URL:-https://f-droid.org/F-Droid.apk}"
 CHESS_FDROID_PRIV_OTA_URL="${CHESS_FDROID_PRIV_OTA_URL:-https://f-droid.org/repo/org.fdroid.fdroid.privileged.ota_2130.zip}"
 CHESS_FDROID="${CHESS_FDROID:-1}"
@@ -58,10 +54,19 @@ chess_init() {
     if [ "$API" -lt "$MIN_SDK" ] || [ "$API" -gt "$MAX_SDK" ]; then
         chess_die "API ($API) is outside the supported SDK range ($MIN_SDK-$MAX_SDK)"
     fi
-    if [ "${VERSION%%.*}" -ge 2 ]; then
-        [ "$MIN_SDK" -ge 24 ] || chess_die "VERSION $VERSION requires MIN_SDK >= 24"
-        [ "$MAX_SDK" -le 25 ] || chess_die "VERSION $VERSION requires MAX_SDK <= 25"
-    fi
+    case "${VERSION%%.*}" in
+        1)
+            [ "$MIN_SDK" -ge 24 ] || chess_die "VERSION $VERSION requires MIN_SDK >= 24"
+            [ "$MAX_SDK" -le 25 ] || chess_die "VERSION $VERSION requires MAX_SDK <= 25"
+            ;;
+        2)
+            [ "$MIN_SDK" -ge 26 ] || chess_die "VERSION $VERSION requires MIN_SDK >= 26"
+            [ "$MAX_SDK" -le 27 ] || chess_die "VERSION $VERSION requires MAX_SDK <= 27"
+            ;;
+        *)
+            chess_die "unsupported VERSION major: $VERSION"
+            ;;
+    esac
 
     CHESS_BUILD_DIR="$CHESS_ROOT/build"
     CHESS_TEMP_DIR="$CHESS_ROOT/temp"
@@ -82,11 +87,16 @@ chess_parse_flags() {
     CHESS_BOOTANIM_ONLY="${CHESS_BOOTANIM_ONLY:-0}"
     CHESS_OFFLINE="${CHESS_OFFLINE:-0}"
     CHESS_FDROID="${CHESS_FDROID:-1}"
-    CHESS_DEBUG_TOOLS="${CHESS_DEBUG_TOOLS:-1}"
     CHESS_GOOGLE_SANS="${CHESS_GOOGLE_SANS:-1}"
     CHESS_THEME="${CHESS_THEME:-0}"
     CHESS_KEYSTORE_PASS="${CHESS_KEYSTORE_PASS:-chessdr0id}"
     CHESS_KEY_ALIAS="${CHESS_KEY_ALIAS:-chessdr0id}"
+    CHESS_APP="${CHESS_APP:-1}"
+    CHESS_APP_SRC="${CHESS_APP_SRC:-$CHESS_ROOT/../android_packages_apps_ChessManager}"
+    CHESS_APP_KEYSTORE="${CHESS_APP_KEYSTORE:-}"
+    CHESS_APP_KEYSTORE_PASS="${CHESS_APP_KEYSTORE_PASS:-}"
+    CHESS_APP_KEY_ALIAS="${CHESS_APP_KEY_ALIAS:-}"
+    CHESS_APP_APK=""
     CHESS_EXTRA_APPS=()
     CHESS_OVERLAYS=()
 
@@ -115,13 +125,31 @@ chess_parse_flags() {
                 CHESS_EXTRA_APPS+=("$2")
                 shift
                 ;;
+            --no-app)
+                CHESS_APP=0
+                ;;
+            --with-app)
+                CHESS_APP=1
+                ;;
+            --app-src)
+                [ $# -ge 2 ] || chess_die "--app-src requires a directory"
+                CHESS_APP_SRC="$2"
+                shift
+                ;;
+            --app-keystore)
+                [ $# -ge 2 ] || chess_die "--app-keystore requires a .jks path"
+                CHESS_APP_KEYSTORE="$2"
+                shift
+                ;;
+            --app-key-alias)
+                [ $# -ge 2 ] || chess_die "--app-key-alias requires an alias"
+                CHESS_APP_KEY_ALIAS="$2"
+                shift
+                ;;
             --overlay)
                 [ $# -ge 2 ] || chess_die "--overlay requires an APK path"
                 CHESS_OVERLAYS+=("$2")
                 shift
-                ;;
-            --no-debug-tools)
-                CHESS_DEBUG_TOOLS=0
                 ;;
             --google-sans)
                 CHESS_GOOGLE_SANS=1
@@ -140,12 +168,16 @@ chess_parse_flags() {
                 printf '  --no-bootanim    Skip bootanimation generation\n'
                 printf '  --no-uninstall   Skip uninstall package generation\n'
                 printf '  --bootanim-only  Only regenerate the bootanimation\n'
-                printf '  --offline        Do not fetch chessmngr.c from chessutils\n'
+                printf '  --offline        Do not download missing dependencies\n'
                 printf '  --no-fdroid      Do not bundle the F-Droid APK\n'
                 printf '  --with-fdroid    Bundle F-Droid (default)\n'
                 printf '  --app <apk>      Bundle an extra APK into /system/app (repeatable)\n'
+                printf '  --no-app         Do not build/bundle ChessManager.apk\n'
+                printf '  --with-app       Build/bundle ChessManager.apk (default)\n'
+                printf '  --app-src <dir>  ChessManager source directory\n'
+                printf '  --app-keystore <jks>  Keystore used to sign ChessManager.apk\n'
+                printf '  --app-key-alias <alias> Key alias for ChessManager.apk\n'
                 printf '  --overlay <apk>  Bundle an RRO overlay into /system/overlay (repeatable)\n'
-                printf '  --no-debug-tools Do not install chessdbg (ADB/Wi-Fi toggle)\n'
                 printf '  --google-sans    Replace Roboto with Google Sans (default)\n'
                 printf '  --no-google-sans Keep the stock Roboto fonts\n'
                 printf '  --build-overlays Compile the clock/status bar overlays on the host\n'
@@ -165,132 +197,11 @@ chess_download() {
     local out="$2"
 
     if command -v curl >/dev/null 2>&1; then
-        curl -fL -sS --retry 3 --connect-timeout 20 -A 'chessdr0id-builder/1.0' "$url" -o "$out"
+        curl -fL -sS --retry 3 --connect-timeout 20 -A 'chessdr0id-builder/2.0' "$url" -o "$out"
     elif command -v wget >/dev/null 2>&1; then
         wget -q -O "$out" "$url"
     else
         return 1
-    fi
-}
-
-chess_ndk_clang() {
-    local root="$1"
-    local host
-
-    for host in linux-x86_64 darwin-x86_64 linux-aarch64; do
-        if [ -x "$root/toolchains/llvm/prebuilt/$host/bin/clang" ]; then
-            printf '%s\n' "$root/toolchains/llvm/prebuilt/$host/bin/clang"
-            return 0
-        fi
-    done
-
-    return 1
-}
-
-chess_install_ndk() {
-    local root="$CHESS_TEMP_DIR/android-ndk-$CHESS_NDK_VERSION"
-    local clang
-    local archive="$CHESS_TEMP_DIR/ndk-$CHESS_NDK_VERSION.zip"
-
-    if clang="$(chess_ndk_clang "$root")"; then
-        printf '%s\n' "$clang"
-        return 0
-    fi
-
-    chess_require unzip
-    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        chess_die "curl or wget is required to download the Android NDK"
-    fi
-
-    mkdir -p "$CHESS_TEMP_DIR"
-    chess_log "Downloading Android NDK $CHESS_NDK_VERSION (x86_64)..." >&2
-    chess_download "$CHESS_NDK_URL" "$archive" || chess_die "failed to download Android NDK"
-
-    chess_log "Extracting Android NDK..." >&2
-    unzip -q -o "$archive" -d "$CHESS_TEMP_DIR" || chess_die "failed to extract Android NDK"
-    rm -f "$archive"
-
-    clang="$(chess_ndk_clang "$root")" || chess_die "Android NDK clang not found after extraction"
-    printf '%s\n' "$clang"
-}
-
-chess_select_toolchain() {
-    local host candidate clang
-
-    host="${CHESS_HOST_ARCH:-$(uname -m)}"
-    case "$host" in
-        x86_64|amd64)
-            host=x86_64
-            ;;
-        aarch64|arm64)
-            host=aarch64
-            ;;
-    esac
-    CHESS_HOST_ARCH="$host"
-    CHESS_CLANG=""
-    CHESS_TOOLCHAIN=""
-
-    if [ -n "${CHESS_CLANG_OVERRIDE:-}" ] && [ -x "$CHESS_CLANG_OVERRIDE" ]; then
-        CHESS_CLANG="$CHESS_CLANG_OVERRIDE"
-        CHESS_TOOLCHAIN=override
-        return 0
-    fi
-
-    for candidate in \
-        "${ANDROID_NDK_HOME:-}" \
-        "${ANDROID_NDK_ROOT:-}" \
-        "${NDK:-}" \
-        "${ANDROID_NDK:-}"; do
-        [ -n "$candidate" ] || continue
-        if clang="$(chess_ndk_clang "$candidate")"; then
-            CHESS_CLANG="$clang"
-            CHESS_TOOLCHAIN=ndk
-            return 0
-        fi
-    done
-
-    case "$host" in
-        x86_64)
-            CHESS_CLANG="$(chess_install_ndk)"
-            CHESS_TOOLCHAIN=ndk
-            ;;
-        aarch64)
-            if [ -z "${PREFIX:-}" ] || [ ! -d "$PREFIX/opt/ndk-multilib" ]; then
-                chess_die "aarch64 hosts must use the Termux fallback (clang + ndk-multilib)"
-            fi
-            command -v clang >/dev/null 2>&1 || chess_die "Termux clang not found"
-            CHESS_CLANG="$(command -v clang)"
-            CHESS_TOOLCHAIN=termux
-            ;;
-        *)
-            chess_die "unsupported host architecture: $host"
-            ;;
-    esac
-}
-
-chess_prepare_source() {
-    CHESS_SRC="$CHESS_SOURCE_VENDORED"
-
-    [ -f "$CHESS_SRC" ] || chess_die "missing source: $CHESS_SRC"
-
-    if [ "$CHESS_OFFLINE" = "1" ]; then
-        chess_log "Using vendored chessmngr.c (offline)"
-        return 0
-    fi
-
-    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        chess_warn "curl/wget not found; using vendored chessmngr.c"
-        return 0
-    fi
-
-    mkdir -p "$CHESS_TEMP_DIR"
-    if chess_download "$CHESS_SOURCE_URL" "$CHESS_TEMP_DIR/chessmngr.c" 2>/dev/null &&
-        [ -s "$CHESS_TEMP_DIR/chessmngr.c" ] &&
-        grep -q '#include' "$CHESS_TEMP_DIR/chessmngr.c"; then
-        CHESS_SRC="$CHESS_TEMP_DIR/chessmngr.c"
-        chess_log "Fetched chessmngr.c from chessutils"
-    else
-        chess_warn "could not fetch chessmngr.c; using vendored copy"
     fi
 }
 
@@ -404,115 +315,6 @@ chess_prepare_fdroid() {
     rm -f "$ota"
 }
 
-chess_clear_df1_pie() {
-    local file="$1"
-    local hex off pat taglen
-    local spec
-    command -v od >/dev/null 2>&1 || return 0
-    command -v dd >/dev/null 2>&1 || return 0
-    hex="$(od -An -v -tx1 "$file" | tr -d ' \n')"
-    for spec in \
-        'fbffff6f01000008:4' \
-        'fbffff6f000000000100000800000000:8'; do
-        pat="${spec%%:*}"
-        taglen="${spec##*:}"
-        case "$hex" in
-            *"$pat"*) ;;
-            *) continue ;;
-        esac
-        off="$(printf '%s' "$hex" | awk -v p="$pat" '{ i=index($0, p); if (i > 0) printf "%d", (i - 1) / 2; else print -1 }')"
-        case "$off" in
-            ''|-) return 0 ;;
-        esac
-        if [ "$taglen" = 4 ]; then
-            printf '\001\000\000\000' | dd of="$file" bs=1 seek=$((off + 4)) count=4 conv=notrunc 2>/dev/null || return 0
-        else
-            printf '\001\000\000\000\000\000\000\000' | dd of="$file" bs=1 seek=$((off + 8)) count=8 conv=notrunc 2>/dev/null || return 0
-        fi
-        chess_log "Cleared DF_1_PIE linker flag (Android 7 compat)"
-        return 0
-    done
-}
-
-chess_compile() {
-    local out
-    local -a flags=(
-        -O2
-        -Wall
-        -Wextra
-        -fPIE
-        -pie
-        "-Wl,-z,relro,-z,now"
-        -s
-    )
-
-    out="$CHESS_TEMP_DIR/chessmngr"
-
-    chess_select_toolchain
-    chess_prepare_source
-
-    case "$ARCH" in
-        armv7)
-            flags+=(
-                --target="armv7a-linux-androideabi${API}"
-                -march=armv7-a
-                -mfloat-abi=softfp
-                -mfpu=vfpv3-d16
-            )
-            if [ "$CHESS_TOOLCHAIN" = "termux" ]; then
-                local libdir="$PREFIX/opt/ndk-multilib/arm-linux-androideabi/lib"
-                [ -d "$libdir" ] || chess_die "missing Termux ndk-multilib armv7 libraries"
-                flags+=(-L"$libdir")
-            fi
-            ;;
-        arm64)
-            flags+=(
-                --target="aarch64-linux-android${API}"
-                -march=armv8-a
-            )
-            ;;
-        *)
-            chess_die "unsupported architecture: $ARCH"
-            ;;
-    esac
-
-    mkdir -p "$CHESS_TEMP_DIR"
-    chess_log "Toolchain: $CHESS_TOOLCHAIN ($CHESS_CLANG)"
-    chess_log "Compiling chessmngr for ${ARCH} (API ${API})..."
-
-    if ! "$CHESS_CLANG" "${flags[@]}" "$CHESS_SRC" -o "$out"; then
-        if [ "$CHESS_SRC" != "$CHESS_SOURCE_VENDORED" ]; then
-            chess_warn "downloaded chessmngr.c failed to compile; trying vendored copy"
-            "$CHESS_CLANG" "${flags[@]}" "$CHESS_SOURCE_VENDORED" -o "$out" ||
-                chess_die "chessmngr compilation failed"
-        else
-            chess_die "chessmngr compilation failed"
-        fi
-    fi
-    [ -x "$out" ] || chess_die "chessmngr was not produced"
-
-    if command -v file >/dev/null 2>&1; then
-        chess_log "$(file -b "$out")"
-    fi
-
-    if command -v readelf >/dev/null 2>&1; then
-        local header
-        header="$(readelf -h "$out")"
-        case "$ARCH" in
-            armv7)
-                grep -q 'Class:.*ELF32' <<< "$header" || chess_die "compiled binary is not ARMv7"
-                grep -q 'Machine:.*ARM' <<< "$header" || chess_die "compiled binary is not ARMv7"
-                ;;
-            arm64)
-                grep -q 'Class:.*ELF64' <<< "$header" || chess_die "compiled binary is not AArch64"
-                grep -q 'Machine:.*AArch64' <<< "$header" || chess_die "compiled binary is not AArch64"
-                ;;
-        esac
-    fi
-
-    chess_clear_df1_pie "$out"
-}
-
 chess_magick() {
     if command -v magick >/dev/null 2>&1; then
         command -v magick
@@ -555,11 +357,9 @@ chess_stage() {
     rm -rf "$dest"
     mkdir -p \
         "$meta" \
-        "$dest/system/bin" \
         "$dest/system/chessdr0id" \
         "$dest/system/media"
 
-    cp "$CHESS_TEMP_DIR/chessmngr" "$dest/system/bin/chessmngr"
     cp "$CHESS_ROOT/assets/wallpaper/chessdr0id-wallpaper.jpg" \
         "$dest/system/chessdr0id/wallpaper.jpg"
     chmod 0644 "$dest/system/chessdr0id/wallpaper.jpg"
@@ -580,9 +380,10 @@ chess_stage() {
         printf 'CHESSDROID_WALLPAPER=1\n'
         printf 'CHESSDROID_FDROID=%s\n' "$([ -n "${CHESS_FDROID_APK:-}" ] && echo 1 || echo 0)"
         printf 'CHESSDROID_FDROID_PRIVILEGED=%s\n' "$([ -n "${CHESS_FDROID_PRIV_APK:-}" ] && echo 1 || echo 0)"
-        printf 'CHESSDROID_DEBUG_TOOLS=%s\n' "$CHESS_DEBUG_TOOLS"
         printf 'CHESSDROID_GOOGLE_SANS=%s\n' "$CHESS_GOOGLE_SANS"
         printf 'CHESSDROID_THEME=%s\n' "$CHESS_THEME"
+        printf 'CHESSDROID_APP=%s\n' "$([ "$CHESS_APP" = "1" ] && echo 1 || echo 0)"
+        printf 'CHESSDROID_APP_VERSION=%s\n' "${CHESS_APP_VERSION:-$VERSION}"
         printf 'CHESSDROID_EXTRA_APPS=%s\n' "${#CHESS_EXTRA_APPS[@]}"
         printf 'CHESSDROID_OVERLAYS=%s\n' "${#CHESS_OVERLAYS[@]}"
     } > "$dest/system/chessdr0id/info.env"
@@ -604,11 +405,6 @@ chess_stage() {
             "$dest/system/priv-app/F-DroidPrivilegedExtension/F-DroidPrivilegedExtension.apk"
         cp "$CHESS_FDROID_PRIV_XML" \
             "$dest/system/etc/permissions/permissions_org.fdroid.fdroid.privileged.xml"
-    fi
-
-    if [ "$CHESS_DEBUG_TOOLS" = "1" ]; then
-        cp "$CHESS_ROOT/common/bin/chessdbg" "$dest/system/bin/chessdbg"
-        chmod 0755 "$dest/system/bin/chessdbg"
     fi
 
     if [ "$CHESS_GOOGLE_SANS" = "1" ]; then
@@ -681,9 +477,7 @@ chess_stage() {
 
     : > "$meta/updater-script"
 
-    chmod 0755 \
-        "$dest/system/bin/chessmngr" \
-        "$meta/update-binary"
+    chmod 0755 "$meta/update-binary"
     chmod 0644 \
         "$dest/system/chessdr0id/info.env" \
         "$meta/updater-script"
@@ -796,8 +590,10 @@ chess_manifest() {
         printf '  "fdroid_privileged_sha256": "%s",\n' "$([ -n "${CHESS_FDROID_PRIV_APK:-}" ] && sha256sum "$CHESS_FDROID_PRIV_APK" | awk '{print $1}' || echo "")"
         printf '  "fdroid_privileged_xml_sha256": "%s",\n' "$([ -n "${CHESS_FDROID_PRIV_XML:-}" ] && sha256sum "$CHESS_FDROID_PRIV_XML" | awk '{print $1}' || echo "")"
         printf '  "extra_apps": %s,\n' "${#CHESS_EXTRA_APPS[@]}"
+        printf '  "app": %s,\n' "$([ "$CHESS_APP" = "1" ] && echo true || echo false)"
+        printf '  "app_version": "%s",\n' "${CHESS_APP_VERSION:-$VERSION}"
+        printf '  "app_sha256": "%s",\n' "$([ -n "${CHESS_APP_APK:-}" ] && sha256sum "$CHESS_APP_APK" | awk '{print $1}' || echo "")"
         printf '  "overlays": %s,\n' "${#CHESS_OVERLAYS[@]}"
-        printf '  "debug_tools": %s,\n' "$([ "$CHESS_DEBUG_TOOLS" = "1" ] && echo true || echo false)"
         printf '  "google_sans": %s,\n' "$([ "$CHESS_GOOGLE_SANS" = "1" ] && echo true || echo false)"
         printf '  "theme": %s,\n' "$([ "$CHESS_THEME" = "1" ] && echo true || echo false)"
         printf '  "wallpaper": true,\n'
@@ -826,7 +622,9 @@ chess_theme_android_jar() {
     case "$API" in
         24) archive="platform-24_r02.zip" ;;
         25) archive="platform-25_r03.zip" ;;
-        *) chess_die "theme overlays are only configured for API 24-25 (got $API)" ;;
+        26) archive="platform-26_r02.zip" ;;
+        27) archive="platform-27_r03.zip" ;;
+        *) chess_die "android.jar is only configured for API 24-27 (got $API)" ;;
     esac
 
     if [ "$CHESS_OFFLINE" = "1" ]; then
@@ -872,11 +670,161 @@ chess_theme_keystore() {
         -keyalg RSA \
         -keysize 2048 \
         -validity 10000 \
-        -dname 'CN=chessdr0id, O=chessdr0id, C=BR' >/dev/null ||
+        -dname 'CN=chessdr0id, O=chessdr0id, C=BR' >/dev/null 2>&1 ||
         chess_die "failed to generate overlay keystore"
     chmod 0600 "$ks"
 
     printf '%s\n' "$ks"
+}
+
+chess_app_keystore() {
+    local ks="${CHESS_APP_KEYSTORE:-}"
+    local pass="${CHESS_APP_KEYSTORE_PASS:-}"
+    local alias="${CHESS_APP_KEY_ALIAS:-}"
+    local temp="${CHESS_TEMP_DIR:-$CHESS_ROOT/temp}"
+    local reply
+
+    if [ -z "$ks" ]; then
+        if [ -t 0 ]; then
+            printf 'Insert keystore for signing ChessManager.apk: (%s) ' \
+                "temp/keystore/chessmanager.jks" >&2
+            read -r ks
+            [ -n "$ks" ] || ks="$temp/keystore/chessmanager.jks"
+        else
+            chess_die "ChessManager signing requires --app-keystore or CHESS_APP_KEYSTORE"
+        fi
+    fi
+
+    if [ -z "$pass" ]; then
+        if [ -t 0 ]; then
+            printf 'Keystore password: ' >&2
+            read -rs pass
+            printf '\n' >&2
+        else
+            chess_die "ChessManager signing requires CHESS_APP_KEYSTORE_PASS"
+        fi
+    fi
+    [ -n "$pass" ] || chess_die "empty keystore password"
+
+    if [ ! -f "$ks" ]; then
+        if [ -t 0 ]; then
+            printf 'Keystore not found. Generate %s? [Y/n] ' "$ks" >&2
+            read -r reply
+            case "$reply" in
+                n|N|no|NO) chess_die "keystore not found: $ks" ;;
+            esac
+        fi
+        chess_require keytool
+        mkdir -p "$(dirname -- "$ks")"
+        keytool -genkeypair \
+            -keystore "$ks" \
+            -storepass "$pass" \
+            -keypass "$pass" \
+            -alias "${alias:-chessmanager}" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname 'CN=chessdr0id, O=chessdr0id, C=BR' >/dev/null 2>&1 ||
+            chess_die "failed to generate ChessManager keystore"
+        chmod 0600 "$ks"
+        chess_log "Generated ChessManager keystore: $ks" >&2
+    fi
+
+    if [ -z "$alias" ] && command -v keytool >/dev/null 2>&1; then
+        alias="$(keytool -list -keystore "$ks" -storepass "$pass" 2>/dev/null |
+            awk -F, '/PrivateKeyEntry/ { gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit }')"
+    fi
+    [ -n "$alias" ] || alias="chessmanager"
+
+    CHESS_APP_KEYSTORE="$ks"
+    CHESS_APP_KEYSTORE_PASS="$pass"
+    CHESS_APP_KEY_ALIAS="$alias"
+    export CHESS_APP_KEYSTORE CHESS_APP_KEYSTORE_PASS CHESS_APP_KEY_ALIAS
+    printf '%s\n' "$ks"
+}
+
+chess_build_app() {
+    local src="${CHESS_APP_SRC:-$CHESS_ROOT/../android_packages_apps_ChessManager}"
+    local jar ks work out gen sources
+    local app_version="${CHESS_APP_VERSION:-$VERSION}"
+    local app_code="${CHESS_APP_VERSION_CODE:-$VERSION_CODE}"
+    local class_file
+    local -a classes=()
+
+    [ "$CHESS_APP" = "1" ] || return 0
+    [ -d "$src" ] ||
+        chess_die "ChessManager source not found: $src (clone android_packages_apps_ChessManager or set CHESS_APP_SRC)"
+    [ -f "$src/AndroidManifest.xml" ] ||
+        chess_die "ChessManager manifest not found in $src"
+    src="$(cd -- "$src" && pwd)"
+
+    chess_require aapt2
+    chess_require javac
+    chess_require d8
+    chess_require apksigner
+    chess_require zip
+    chess_require keytool
+
+    jar="$(chess_theme_android_jar)"
+    chess_app_keystore >/dev/null
+    ks="$CHESS_APP_KEYSTORE"
+    work="$CHESS_TEMP_DIR/app"
+    out="$CHESS_BUILD_DIR/ChessManager.apk"
+    gen="$work/gen"
+    sources="$work/sources.txt"
+
+    rm -rf "$work"
+    mkdir -p "$gen" "$work/classes" "$work/dex" "$CHESS_BUILD_DIR"
+
+    chess_log "Building ChessManager ($app_version)..."
+    aapt2 compile --dir "$src/res" -o "$work/res.zip" ||
+        chess_die "ChessManager resource compilation failed"
+    aapt2 link \
+        -o "$work/unsigned.apk" \
+        -I "$jar" \
+        --manifest "$src/AndroidManifest.xml" \
+        -R "$work/res.zip" \
+        --java "$gen" \
+        --min-sdk-version "$MIN_SDK" \
+        --target-sdk-version "$API" \
+        --version-code "$app_code" \
+        --version-name "$app_version" \
+        --auto-add-overlay ||
+        chess_die "ChessManager resource linking failed"
+
+    find "$src/src" "$gen" -name '*.java' > "$sources"
+    javac -source 8 -target 8 -Xlint:-options \
+        -classpath "$jar" \
+        -d "$work/classes" @"$sources" ||
+        chess_die "ChessManager Java compilation failed"
+
+    while IFS= read -r class_file; do
+        classes+=("$class_file")
+    done < <(find "$work/classes" -name '*.class')
+    [ "${#classes[@]}" -gt 0 ] || chess_die "ChessManager produced no classes"
+    d8 --lib "$jar" --min-api "$MIN_SDK" --output "$work/dex" "${classes[@]}" ||
+        chess_die "ChessManager dex compilation failed"
+
+    ( cd "$work/dex" && zip -q "$work/unsigned.apk" classes.dex ) ||
+        chess_die "failed to add classes.dex to ChessManager.apk"
+
+    apksigner sign \
+        --ks "$ks" \
+        --ks-pass "pass:$CHESS_APP_KEYSTORE_PASS" \
+        --key-pass "pass:$CHESS_APP_KEYSTORE_PASS" \
+        --ks-key-alias "$CHESS_APP_KEY_ALIAS" \
+        --min-sdk-version "$MIN_SDK" \
+        --max-sdk-version "$MAX_SDK" \
+        --v4-signing-enabled false \
+        --out "$out" \
+        "$work/unsigned.apk" >/dev/null ||
+        chess_die "failed to sign ChessManager.apk"
+
+    CHESS_APP_APK="$out"
+    CHESS_APP_VERSION="$app_version"
+    CHESS_APP_VERSION_CODE="$app_code"
+    CHESS_EXTRA_APPS+=("$out")
+    chess_log "ChessManager: $out"
 }
 
 chess_build_overlays() {
@@ -905,6 +853,8 @@ chess_build_overlays() {
             --manifest "$src/AndroidManifest.xml" \
             -R "$work/resources.zip" \
             -I "$jar" \
+            --min-sdk-version "$MIN_SDK" \
+            --target-sdk-version "$API" \
             --auto-add-overlay ||
             chess_die "aapt2 link failed for overlay $name"
 
@@ -953,13 +903,17 @@ chess_summary() {
     else
         printf '   Privileged Extension: not included\n'
     fi
+    if [ -n "${CHESS_APP_APK:-}" ]; then
+        printf '   ChessManager: %s\n' "$CHESS_APP_APK"
+    else
+        printf '   ChessManager: not included\n'
+    fi
     if [ "${#CHESS_EXTRA_APPS[@]}" -gt 0 ]; then
         printf '   Extra apps: %s\n' "${#CHESS_EXTRA_APPS[@]}"
     fi
     if [ "${#CHESS_OVERLAYS[@]}" -gt 0 ]; then
         printf '   Overlays: %s\n' "${#CHESS_OVERLAYS[@]}"
     fi
-    printf '   Debug tools (chessdbg): %s\n' "$([ "$CHESS_DEBUG_TOOLS" = "1" ] && echo included || echo disabled)"
     printf '   Google Sans font: %s\n' "$([ "$CHESS_GOOGLE_SANS" = "1" ] && echo included || echo stock)"
     printf '   Theme overlays: %s\n' "$([ "$CHESS_THEME" = "1" ] && echo included || echo disabled)"
     printf '   Wallpaper: bundled (asks in recovery)\n'
@@ -983,6 +937,9 @@ chess_build() {
             "$CHESS_BOOTANIM_COPY.sha256" \
             "$CHESS_BOOTANIM_PREVIEW"
     fi
+    if [ "$CHESS_APP" != "1" ]; then
+        rm -f "$CHESS_BUILD_DIR/ChessManager.apk"
+    fi
 
     if [ "$CHESS_BOOTANIM_ONLY" = "1" ]; then
         chess_bootanimation
@@ -999,11 +956,11 @@ chess_build() {
 
     mkdir -p "$CHESS_BUILD_DIR" "$CHESS_TEMP_DIR"
 
-    chess_compile
-
     if [ "$CHESS_THEME" = "1" ]; then
         chess_build_overlays
     fi
+
+    chess_build_app
 
     if [ "$CHESS_NO_BOOTANIM" = "0" ]; then
         chess_bootanimation
