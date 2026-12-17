@@ -144,10 +144,19 @@ if [ "$MATCH" -ne 1 ]; then
 fi
 ui_print "- Device check passed: $DETECTED"
 
-SDK="$(getprop ro.build.version.sdk 2>/dev/null)"
+SDK=""
+if [ -f "$SYSDIR/build.prop" ]; then
+    SDK="$(sed -n 's/^ro.build.version.sdk=//p' "$SYSDIR/build.prop" | head -n 1)"
+fi
 case "$SDK" in
     ''|*[!0-9]*) SDK="" ;;
 esac
+if [ -z "$SDK" ]; then
+    SDK="$(getprop ro.build.version.sdk 2>/dev/null)"
+    case "$SDK" in
+        ''|*[!0-9]*) SDK="" ;;
+    esac
+fi
 if [ -n "$SDK" ]; then
     if [ "$SDK" -lt @MIN_SDK@ ] || [ "$SDK" -gt @MAX_SDK@ ]; then
         abort "Unsupported Android SDK $SDK (this build requires @MIN_SDK@-@MAX_SDK@)."
